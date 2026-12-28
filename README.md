@@ -1,35 +1,22 @@
-# BetterPomo shared room
+# Knightshift
 
-A single, public Pomodoro room built with Next.js App Router and Upstash Redis. There are no accounts or room codes: everyone who visits `/` shares the same timer, settings, notes, and task list. Shared writes are last-write-wins and are polled every five seconds.
+A shared Pomodoro room built with Next.js and Firebase Realtime Database. Sign in with Google to access the shared timer, settings, notes, task list, and chat.
 
 ## Run locally
 
-1. Install Node.js 20.9 or later.
-2. Run `npm install`.
-3. Optionally connect Upstash Redis by copying its REST URL and token into `.env.local`:
+1. Install Node.js 20.9 or later and run `npm install`.
+2. Create a Firebase project and register a web app.
+3. Enable **Google** in Firebase Authentication's sign-in providers. Create a Realtime Database.
+4. Copy `.env.example` to `.env.local` and fill in the web app configuration values. Use the Realtime Database URL shown in the Firebase console for `NEXT_PUBLIC_FIREBASE_DATABASE_URL`.
+5. Apply the rules in `database.rules.json` in the Firebase Realtime Database Rules tab, or deploy them with the Firebase CLI using `firebase deploy --only database`.
+6. Run `npm run dev`, then open `http://localhost:3000`.
 
-   ```dotenv
-   UPSTASH_REDIS_REST_URL=https://...
-   UPSTASH_REDIS_REST_TOKEN=...
-   ```
+The room is readable and writable by signed-in users. Each user may read shared profile data but can only change their own profile. The room data is public to authenticated users, so do not store private information in it.
 
-4. Run `npm run dev`, then open `http://localhost:3000`.
+Google's display name and photo are used for a new profile. Users can change either from the profile button; the custom profile is saved in Realtime Database.
 
-Without Redis credentials, local development uses shared in-memory state, so multiple tabs on the same dev server can collaborate while the server is running. Vercel deployments require Upstash credentials and never use this development fallback.
+## Deploy
 
-## Deploy to Vercel
+Set the same `NEXT_PUBLIC_FIREBASE_*` values in the deployment environment, enable Google sign-in, configure the Firebase Realtime Database rules, and deploy the Next.js app. The Firebase web configuration is public by design; access is controlled by Authentication and the Realtime Database rules.
 
-1. Push this project to a Git provider and import it in Vercel.
-2. In the Vercel project, open **Storage** (or **Integrations / Marketplace**) and create or connect an **Upstash Redis** database.
-3. In the integration dialog, select this Vercel project and the environments to connect, then click **Connect**. The app accepts either `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` or Vercel integration variables `KV_REST_API_URL` / `KV_REST_API_TOKEN`. If the connection name adds a prefix—as in `KNIGHTSHIFT_KV_REST_API_URL` and `KNIGHTSHIFT_KV_REST_API_TOKEN`—those are supported too. The read-only token is not used because the timer needs to save changes.
-4. Redeploy after connecting the database.
-
-The app stores the complete room—including the selected timer screen and editable focus/break timer presets—as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`, migrates the previous room-state shape when encountered, and validates/replaces state through `POST /api/timer`.
-
-Long breaks have an independent interval (0–100 completed focus sessions; 0 disables them) and duration (1–1440 minutes), so they do not need to match a regular break preset.
-
-## Browser behavior
-
-Each open page calculates countdown time from the shared UTC `endTime`, updates its display locally, and reconciles with the API every five seconds. Sound and notifications are local to each browser; click **Enable sound & notifications** once to grant notification permission. The Wake Lock button is available in supported browsers while the page is open.
-
-Anyone with the URL can modify the shared timer and its data. Do not put private information in this room.
+Countdowns use the shared UTC end time and update locally. Room changes are reconciled through Firebase transactions, so concurrent users do not overwrite each other's timer actions.

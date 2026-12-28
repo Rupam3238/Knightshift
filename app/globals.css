@@ -52,6 +52,9 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   textarea { @apply flex-none h-32; }
   .video { @apply w-full aspect-video rounded-xl shrink-0; }
   .signal { @apply fixed inset-0 z-10 flex flex-col items-center justify-center gap-6 bg-black/90; }
+  .auth-screen { @apply col-span-full flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center; }
+  .auth-screen h1 { @apply m-0 text-2xl font-medium; }
+  .auth-screen p { @apply m-0; color: var(--muted); }
   .signal div:has(.bat) { @apply grid h-64 w-64 place-items-center rounded-full; background: var(--bat); box-shadow: 0 0 120px var(--bat); }
   .signal .bat { width: 210px; fill: #000; }
   .signal form button { @apply rounded-xl px-4; background: var(--bat); color: #fff; }
@@ -143,6 +146,7 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .actions { grid-area: actions; margin-left: 0; gap: 3px; }
   .actions button { min-width: 34px; min-height: 34px; padding: 4px; }
   .actions .share-button span, .actions .user-name { display: none; }
+  .actions .sign-out { min-width: auto; padding: 4px 6px; font-size: 11px; }
   .actions .who { width: 34px; }
   .actions .face { width: 25px; height: 25px; }
   .fullscreen-button { width: 36px; }

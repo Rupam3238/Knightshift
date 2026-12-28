@@ -1,6 +1,9 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { apply, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, type Action, type Kind, type Room } from "@/lib/room";
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
+import { get, ref, runTransaction, set } from "firebase/database";
+import { getFirebaseServices } from "@/lib/firebase";
+import { apply, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
 
 const clock = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -125,11 +128,13 @@ export default function Home() {
   const [now, setNow] = useState(0);
   const [profiles, setProfiles] = useState<Record<string, { name: string; pic: string }>>({});
   const [client, setClient] = useState("");
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [ready, setReady] = useState(false);
   const [naming, setNaming] = useState(false);
   const [photo, setPhoto] = useState("");
   const [muted, setMuted] = useState(false);
-  const name = profiles[client]?.name ?? "";
+  const name = profiles[client]?.name ?? user?.displayName ?? user?.email ?? "";
   const [editing, setEditing] = useState("");
   const [error, setError] = useState("");
   const [signal, setSignal] = useState("");
@@ -146,28 +151,58 @@ export default function Home() {
   const queue = useRef<Promise<boolean>>(Promise.resolve(true));
   const pending = useRef(0), version = useRef(0);
 
-  // Clicks show at once, then the server's answer confirms them.
-  const sync = useCallback((action?: Omit<Action, "who" | "client"> & { pic?: string }) => {
+  const sync = useCallback((action?: Omit<Action, "who" | "client">) => {
     const request = async (): Promise<boolean> => {
       const seen = version.current;
       try {
-        const res = await fetch("/api/timer", action ? { method: "POST", body: JSON.stringify({ ...action, ...(action.op === "profile" ? {} : me.current) }) } : { cache: "no-store" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
+        if (!me.current.client) {
+          if (action) pending.current--;
+          return true;
+        }
+        const { db } = getFirebaseServices();
+        const roomRef = ref(db, "room");
+        const now = Date.now() + offset.current;
+        let room: Room;
+        if (action) {
+          const result = await runTransaction(roomRef, (stored: Room | null) => {
+            const next = normalizeRoom(stored);
+            settle(next, now);
+            apply(next, { ...action, ...me.current }, now);
+            return next;
+          });
+          room = normalizeRoom(result.snapshot.val());
+        } else {
+          const snapshot = await get(roomRef);
+          const stored = snapshot.val() as Room | null;
+          room = normalizeRoom(stored);
+          if (settle(structuredClone(room), now)) {
+            const result = await runTransaction(roomRef, (latest: Room | null) => {
+              const next = normalizeRoom(latest);
+              return settle(next, now) ? next : undefined;
+            });
+            room = normalizeRoom(result.snapshot.val());
+          } else if (!stored) {
+            const result = await runTransaction(roomRef, (latest: Room | null) => latest ? undefined : initialRoom());
+            room = normalizeRoom(result.snapshot.val());
+          }
+        }
+        const profileSnapshot = await get(ref(db, "profiles"));
+        const allProfiles = (profileSnapshot.val() ?? {}) as Record<string, { name: string; pic: string }>;
         setError("");
         if (action) pending.current--;
         // Drop replies that are older than a click still being saved.
         if (pending.current || (!action && seen !== version.current)) return true;
-        offset.current = data.now - Date.now();
-        setRoom(data.room);
-        setProfiles(data.profiles);
-        setClient(data.you);
-        setNow(data.now);
+        setRoom(room);
+        setProfiles(allProfiles);
+        setNow(Date.now() + offset.current);
         setReady(true);
         return true;
       } catch (e) {
         if (action) pending.current--;
-        setError(e instanceof Error ? e.message : "Cannot reach the room");
+        const error = e as { code?: string; message?: string };
+        setError(error.code === "PERMISSION_DENIED" || error.code === "database/permission-denied" || error.message?.includes("PERMISSION_DENIED")
+          ? "Firebase Realtime Database denied access. Check that Google sign-in is enabled and your database rules allow authenticated users to access the room."
+          : e instanceof Error ? e.message : "Cannot reach the room");
         return false;
       }
     };
@@ -182,36 +217,71 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+    try {
+      const { auth, db } = getFirebaseServices();
+      unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+        setUser(nextUser);
+        setAuthReady(true);
+        setReady(false);
+        setError("");
+        joined.current = false;
+        if (!nextUser) {
+          setClient("");
+          setProfiles({});
+          setRoom(initialRoom());
+          setReady(true);
+          return;
+        }
+        setClient(nextUser.uid);
+        const fallback = { name: nextUser.displayName || nextUser.email || "Knight", pic: nextUser.photoURL || "" };
+        setProfiles({ [nextUser.uid]: fallback });
+        void (async () => {
+          const profileRef = ref(db, `profiles/${nextUser.uid}`);
+          const result = await runTransaction(profileRef, (profile) => profile ?? fallback);
+          const snapshot = await get(ref(db, "profiles"));
+          setProfiles({ ...(snapshot.val() ?? {}), [nextUser.uid]: result.snapshot.val() });
+          setReady(true);
+        })().catch((error: unknown) => {
+          const firebaseError = error as { code?: string; message?: string };
+          setError(firebaseError.code === "PERMISSION_DENIED" || firebaseError.code === "database/permission-denied" || firebaseError.message?.includes("PERMISSION_DENIED")
+            ? "Firebase Realtime Database denied access. Check that Google sign-in is enabled and your database rules allow authenticated users to access profiles."
+            : error instanceof Error ? error.message : "Cannot load your Firebase profile.");
+        });
+      });
+    } catch (error) {
+      setAuthReady(true);
+      setError(error instanceof Error ? error.message : "Cannot initialize Firebase.");
+    }
+    return () => unsubscribe?.();
+  }, []);
+
+  useEffect(() => {
     setMyVideo(localStorage.getItem("video") ?? "");
     setMuted(!!localStorage.getItem("muted"));
     setAlerts("Notification" in window && Notification.permission === "granted");
     let last = 0;
     const refresh = () => { last = Date.now(); void sync(); };
-    refresh();
-    // Every 2s while you are looking, every 10s in the background to save Redis commands.
+    if (user && ready) refresh();
     const poll = setInterval(() => { if (Date.now() - last >= (document.hidden ? 10000 : 2000) - 100) refresh(); }, 1000);
     const tick = setInterval(() => setNow(Date.now() + offset.current), 250);
     const unlock = () => ctx();
     window.addEventListener("pointerdown", unlock, { once: true });
     document.addEventListener("visibilitychange", refresh);
     return () => { clearInterval(poll); clearInterval(tick); window.removeEventListener("pointerdown", unlock); document.removeEventListener("visibilitychange", refresh); };
-  }, [sync]);
+  }, [sync, user, ready]);
 
   useEffect(() => {
-    if (!ready || joined.current) return;
+    if (!ready || !user || client !== user.uid || joined.current) return;
     joined.current = true;
-    const saved = localStorage.getItem("name");
-    if (name) void sync({ op: "join" });
-    // New IP, same browser: carry the profile over.
-    else if (saved) void sync({ op: "profile", text: saved, pic: localStorage.getItem("pic") ?? "" }).then(() => sync({ op: "join" }));
-    else setNaming(true);
-  }, [ready, name, sync]);
+    void sync().then((ok) => { if (ok) void sync({ op: "join" }); });
+  }, [ready, user, client, sync]);
 
   // Presence heartbeat
   useEffect(() => {
-    const beat = setInterval(() => { if (me.current.who) void sync({ op: "ping" }); }, 30000);
+    const beat = setInterval(() => { if (user && me.current.who) void sync({ op: "ping" }); }, 30000);
     return () => clearInterval(beat);
-  }, [sync]);
+  }, [sync, user]);
 
   const active = room.activeId === LONG_BREAK_ID ? longBreakTimer(room) : room.timers.find((t) => t.id === room.activeId) ?? room.timers[0];
   const running = room.status === "running";
@@ -275,6 +345,38 @@ export default function Home() {
   };
   const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
   const people = Object.entries(room.people).filter(([, p]) => now - p.seen < 180000);
+  const handleSignIn = async () => {
+    try {
+      const { auth } = getFirebaseServices();
+      await signInWithPopup(auth, new GoogleAuthProvider());
+      setError("");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Google sign-in failed.");
+    }
+  };
+  const handleSignOut = async () => {
+    try {
+      await signOut(getFirebaseServices().auth);
+      setError("");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Sign-out failed.");
+    }
+  };
+  const saveProfile = async (profileName: string, pic: string) => {
+    if (!client) return;
+    const profile = { name: profileName, pic };
+    try {
+      const { db } = getFirebaseServices();
+      await set(ref(db, `profiles/${client}`), profile);
+      setProfiles((all) => ({ ...all, [client]: profile }));
+      setNaming(false);
+    } catch (error) {
+      const firebaseError = error as { code?: string; message?: string };
+      setError(firebaseError.code === "PERMISSION_DENIED" || firebaseError.code === "database/permission-denied" || firebaseError.message?.includes("PERMISSION_DENIED")
+        ? "Firebase Realtime Database denied access to your profile. Check that your database rules allow users to write their own profile."
+        : error instanceof Error ? error.message : "Cannot save your profile.");
+    }
+  };
 
   useEffect(() => {
     const update = () => setFullscreen(!!document.fullscreenElement);
@@ -287,27 +389,39 @@ export default function Home() {
       <header>
         <Bat /><b className="brand">Knightshift</b><span className="title">Gotham Training Session</span>
         <div className="actions">
-          <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
-          </button>
-          <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name || "Set name"}</span></button>
-          <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
-          <button
-            className="fullscreen-button"
-            onClick={() => void toggleFullscreen()}
-            aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              {fullscreen
-                ? <path d="M8 3v5H3M16 3v5h5M3 16h5v5m13-5h-5v5" />
-                : <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />}
-            </svg>
-          </button>
+          {user && <>
+            <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
+            </button>
+            <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name}</span></button>
+            <button className="sign-out" onClick={() => void handleSignOut()}>Sign out</button>
+            <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
+            <button
+              className="fullscreen-button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                {fullscreen
+                  ? <path d="M8 3v5H3M16 3v5h5M3 16h5v5m13-5h-5v5" />
+                  : <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />}
+              </svg>
+            </button>
+          </>}
         </div>
       </header>
       {error && <p className="banner" role="alert">{error}</p>}
 
+      {!authReady || (user && !ready) ? (
+        <section className="auth-screen" role="status">{error || "Connecting to Firebase…"}</section>
+      ) : !user ? (
+        <section className="auth-screen">
+          <h1>Welcome to Knightshift</h1>
+          <p>Sign in with Google to join the shared training room.</p>
+          <button className="primary" onClick={() => void handleSignIn()}>Continue with Google</button>
+        </section>
+      ) : <>
       <section className="stage">
         <p className="heading">Gotham Training Session<br /><small>{running ? "On patrol" : room.status === "paused" ? "Paused" : room.pick === "break" ? "Choose your break" : "Select a timer to start"}{room.longEvery > 0 && ` · ${room.rounds} done, long break every ${room.longEvery}`}</small></p>
         <div className="box auto">
@@ -427,20 +541,16 @@ export default function Home() {
             e.preventDefault();
             const v = str(new FormData(e.currentTarget), "who").slice(0, 24);
             if (!v) return;
-            localStorage.setItem("name", v);
-            localStorage.setItem("pic", photo);
-            setProfiles((all) => ({ ...all, [client]: { name: v, pic: photo } }));
-            setNaming(false);
-            const first = !name;
-            void sync({ op: "profile", text: v, pic: photo })?.then(() => { if (first) void sync({ op: "join" }); });
+            void saveProfile(v, photo);
           }}>
             <Face p={{ name: name || "?", pic: photo }} />
-            <label>Profile picture <input type="file" accept="image/*" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setPhoto(await shrink(file).catch(() => "")); }} /></label>
+            <label>Profile picture <input type="file" accept="image/*" onChange={async (e) => { const file = e.target.files?.[0]; if (file) { try { setPhoto(await shrink(file)); } catch (error) { setError(error instanceof Error ? error.message : "Cannot read that image."); } } }} /></label>
             <input name="who" placeholder="Your name" defaultValue={name} autoFocus required />
-            <button>Enter the cave</button>
+            <button>Save profile</button>
           </form>
         </div>
       )}
+      </>}
     </main>
   );
 }
