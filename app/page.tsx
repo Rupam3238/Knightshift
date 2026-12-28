@@ -1,7 +1,7 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
-import { get, ref, runTransaction, set } from "firebase/database";
+import { onValue, ref, runTransaction } from "firebase/database";
 import { getFirebaseServices } from "@/lib/firebase";
 import { apply, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
 
@@ -30,14 +30,6 @@ function tone(name: keyof typeof TONES, delay = 0) {
     o.connect(g).connect(a.destination);
     o.start(t); o.stop(t + 0.8);
   });
-}
-const Face = ({ p }: { p?: { name: string; pic: string } }) =>
-  p?.pic ? <img className="face" src={p.pic} alt="" /> : <span className="face">{p?.name?.[0]?.toUpperCase() ?? "?"}</span>;
-async function shrink(file: File) {
-  const img = await createImageBitmap(file), side = Math.min(img.width, img.height), c = document.createElement("canvas");
-  c.width = c.height = 96;
-  c.getContext("2d")!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 96, 96);
-  return c.toDataURL("image/jpeg", 0.8);
 }
 // Looping filtered noise, so no audio files are needed.
 const SOUNDS = [["Gotham rain", "highpass", 1000], ["Batcave hum", "lowpass", 180], ["Night wind", "bandpass", 400]] as const;
@@ -124,17 +116,12 @@ function LongBreakSettings({
 
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
-  const [tab, setTab] = useState<"chat" | "notes" | "config">("chat");
+  const [tab, setTab] = useState<"extras" | "config">("extras");
   const [now, setNow] = useState(0);
-  const [profiles, setProfiles] = useState<Record<string, { name: string; pic: string }>>({});
-  const [client, setClient] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [ready, setReady] = useState(false);
-  const [naming, setNaming] = useState(false);
-  const [photo, setPhoto] = useState("");
   const [muted, setMuted] = useState(false);
-  const name = profiles[client]?.name ?? user?.displayName ?? user?.email ?? "";
   const [editing, setEditing] = useState("");
   const [error, setError] = useState("");
   const [signal, setSignal] = useState("");
@@ -142,146 +129,63 @@ export default function Home() {
   const [fullscreen, setFullscreen] = useState(false);
   const [alerts, setAlerts] = useState(false);
   const [myVideo, setMyVideo] = useState("");
-  const [notes, setNotes] = useState<string | null>(null);
-  const offset = useRef(0), rang = useRef(0), rangAt = useRef(0), joined = useRef(false);
+  const offset = useRef(0), rang = useRef(0), rangAt = useRef(0), settling = useRef(false);
   const lock = useRef<WakeLockSentinel | null>(null);
   const gains = useRef<GainNode[]>([]);
-  const me = useRef({ who: "", client: "" });
-  me.current = { who: name, client };
-  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
-  const pending = useRef(0), version = useRef(0);
-
-  const sync = useCallback((action?: Omit<Action, "who" | "client">) => {
-    const request = async (): Promise<boolean> => {
-      const seen = version.current;
-      try {
-        if (!me.current.client) {
-          if (action) pending.current--;
-          return true;
-        }
-        const { db } = getFirebaseServices();
-        const roomRef = ref(db, "room");
-        const now = Date.now() + offset.current;
-        let room: Room;
-        if (action) {
-          const result = await runTransaction(roomRef, (stored: Room | null) => {
-            const next = normalizeRoom(stored);
-            settle(next, now);
-            apply(next, { ...action, ...me.current }, now);
-            return next;
-          });
-          room = normalizeRoom(result.snapshot.val());
-        } else {
-          const snapshot = await get(roomRef);
-          const stored = snapshot.val() as Room | null;
-          room = normalizeRoom(stored);
-          if (settle(structuredClone(room), now)) {
-            const result = await runTransaction(roomRef, (latest: Room | null) => {
-              const next = normalizeRoom(latest);
-              return settle(next, now) ? next : undefined;
-            });
-            room = normalizeRoom(result.snapshot.val());
-          } else if (!stored) {
-            const result = await runTransaction(roomRef, (latest: Room | null) => latest ? undefined : initialRoom());
-            room = normalizeRoom(result.snapshot.val());
-          }
-        }
-        const profileSnapshot = await get(ref(db, "profiles"));
-        const allProfiles = (profileSnapshot.val() ?? {}) as Record<string, { name: string; pic: string }>;
-        setError("");
-        if (action) pending.current--;
-        // Drop replies that are older than a click still being saved.
-        if (pending.current || (!action && seen !== version.current)) return true;
-        setRoom(room);
-        setProfiles(allProfiles);
-        setNow(Date.now() + offset.current);
-        setReady(true);
-        return true;
-      } catch (e) {
-        if (action) pending.current--;
-        const error = e as { code?: string; message?: string };
-        setError(error.code === "PERMISSION_DENIED" || error.code === "database/permission-denied" || error.message?.includes("PERMISSION_DENIED")
-          ? "Firebase Realtime Database denied access. Check that Google sign-in is enabled and your database rules allow authenticated users to access the room."
-          : e instanceof Error ? e.message : "Cannot reach the room");
-        return false;
-      }
-    };
-    if (!action) return request();
-    pending.current++;
-    version.current++;
-    const who = me.current;
-    setRoom((old) => { const next = structuredClone(old); apply(next, { ...action, ...who }, Date.now() + offset.current); return next; });
-    setNow(Date.now() + offset.current);
-    queue.current = queue.current.then(request);
-    return queue.current;
+  const fail = useCallback((e: unknown) => {
+    const message = e instanceof Error ? e.message : String(e);
+    setError(/permission.denied/i.test(message) ? "Access denied. This Google account is not allowed in this room." : message);
   }, []);
 
+  // The transaction shows the change here at once and retries if the other person got in first.
+  const sync = useCallback((action: Action) => {
+    const { db } = getFirebaseServices();
+    void runTransaction(ref(db, "room"), (stored: Room | null) => {
+      const next = normalizeRoom(stored), time = Date.now() + offset.current;
+      settle(next, time);
+      apply(next, action, time);
+      return next;
+    }).then(() => setError(""), fail);
+  }, [fail]);
+
   useEffect(() => {
-    let unsubscribe: (() => void) | undefined;
+    let stop: (() => void)[] = [];
+    const unsubscribe = () => { stop.forEach((f) => f()); stop = []; };
     try {
       const { auth, db } = getFirebaseServices();
-      unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      const off = onAuthStateChanged(auth, (nextUser) => {
+        unsubscribe();
         setUser(nextUser);
         setAuthReady(true);
         setReady(false);
         setError("");
-        joined.current = false;
-        if (!nextUser) {
-          setClient("");
-          setProfiles({});
-          setRoom(initialRoom());
-          setReady(true);
-          return;
-        }
-        setClient(nextUser.uid);
-        const fallback = { name: nextUser.displayName || nextUser.email || "Knight", pic: nextUser.photoURL || "" };
-        setProfiles({ [nextUser.uid]: fallback });
-        void (async () => {
-          const profileRef = ref(db, `profiles/${nextUser.uid}`);
-          const result = await runTransaction(profileRef, (profile) => profile ?? fallback);
-          const snapshot = await get(ref(db, "profiles"));
-          setProfiles({ ...(snapshot.val() ?? {}), [nextUser.uid]: result.snapshot.val() });
-          setReady(true);
-        })().catch((error: unknown) => {
-          const firebaseError = error as { code?: string; message?: string };
-          setError(firebaseError.code === "PERMISSION_DENIED" || firebaseError.code === "database/permission-denied" || firebaseError.message?.includes("PERMISSION_DENIED")
-            ? "Firebase Realtime Database denied access. Check that Google sign-in is enabled and your database rules allow authenticated users to access profiles."
-            : error instanceof Error ? error.message : "Cannot load your Firebase profile.");
-        });
+        if (!nextUser) return;
+        stop = [
+          onValue(ref(db, ".info/serverTimeOffset"), (s) => { offset.current = s.val() ?? 0; }),
+          onValue(ref(db, "room"), (snapshot) => {
+            setRoom(normalizeRoom(snapshot.val()));
+            setNow(Date.now() + offset.current);
+            setReady(true);
+          }, fail),
+        ];
       });
-    } catch (error) {
+      return () => { off(); unsubscribe(); };
+    } catch (e) {
       setAuthReady(true);
-      setError(error instanceof Error ? error.message : "Cannot initialize Firebase.");
+      fail(e);
     }
-    return () => unsubscribe?.();
-  }, []);
+  }, [fail]);
 
   useEffect(() => {
     setMyVideo(localStorage.getItem("video") ?? "");
     setMuted(!!localStorage.getItem("muted"));
     setAlerts("Notification" in window && Notification.permission === "granted");
-    let last = 0;
-    const refresh = () => { last = Date.now(); void sync(); };
-    if (user && ready) refresh();
-    const poll = setInterval(() => { if (Date.now() - last >= (document.hidden ? 10000 : 2000) - 100) refresh(); }, 1000);
+    navigator.serviceWorker?.register("/sw.js").catch(() => {});
     const tick = setInterval(() => setNow(Date.now() + offset.current), 250);
     const unlock = () => ctx();
     window.addEventListener("pointerdown", unlock, { once: true });
-    document.addEventListener("visibilitychange", refresh);
-    return () => { clearInterval(poll); clearInterval(tick); window.removeEventListener("pointerdown", unlock); document.removeEventListener("visibilitychange", refresh); };
-  }, [sync, user, ready]);
-
-  useEffect(() => {
-    if (!ready || !user || client !== user.uid || joined.current) return;
-    joined.current = true;
-    void sync().then((ok) => { if (ok) void sync({ op: "join" }); });
-  }, [ready, user, client, sync]);
-
-  // Presence heartbeat
-  useEffect(() => {
-    const beat = setInterval(() => { if (user && me.current.who) void sync({ op: "ping" }); }, 30000);
-    return () => clearInterval(beat);
-  }, [sync, user]);
+    return () => { clearInterval(tick); window.removeEventListener("pointerdown", unlock); };
+  }, []);
 
   const active = room.activeId === LONG_BREAK_ID ? longBreakTimer(room) : room.timers.find((t) => t.id === room.activeId) ?? room.timers[0];
   const running = room.status === "running";
@@ -292,18 +196,31 @@ export default function Home() {
   useEffect(() => {
     const local = running && !room.stopwatch && left === 0;
     const at = local ? room.endTime! : room.done?.at ?? 0;
-    if (ready && at && at !== rang.current && now - at < 20000) {
+    if (ready && at && at !== rang.current && now - at < 90000) {
       rang.current = at;
       const label = local ? active.name : room.done!.name;
       setSignal(label);
       rangAt.current = Date.now();
       tone("finish");
-      // Android Chrome throws on this constructor, which would crash the page.
-      try { if ("Notification" in window && Notification.permission === "granted") new Notification("The Bat-Signal is up", { body: `${label} finished` }); } catch {}
-      void sync();
+      // Android only allows notifications through a service worker.
+      if ("Notification" in window && Notification.permission === "granted")
+        navigator.serviceWorker?.ready
+          .then((reg) => reg.showNotification("The Bat-Signal is up", { body: `${label} finished`, icon: "/icon.png", tag: "timer" }))
+          .catch(() => {});
     }
     document.title = signal ? "00:00 - Done!" : running ? `${clock(left)} - ${room.stopwatch ? "Patrol" : active.name}` : "Knightshift";
-  }, [left, running, room, active, ready, now, signal, sync]);
+  }, [left, running, room, active, ready, now, signal]);
+
+  // Advance a finished countdown. Returning undefined aborts, so it only happens once.
+  useEffect(() => {
+    if (!ready || settling.current || !running || room.stopwatch || left > 0) return;
+    settling.current = true;
+    const { db } = getFirebaseServices();
+    void runTransaction(ref(db, "room"), (stored: Room | null) => {
+      const next = normalizeRoom(stored);
+      return settle(next, Date.now() + offset.current) ? next : undefined;
+    }).catch(fail).finally(() => { settling.current = false; });
+  }, [ready, running, room.stopwatch, left, now, fail]);
 
   // Play, pause and session-change sounds, heard on both devices.
   const before = useRef<{ status: string; id: string } | null>(null);
@@ -344,7 +261,6 @@ export default function Home() {
     e.preventDefault(); fn(new FormData(e.currentTarget)); e.currentTarget.reset();
   };
   const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-  const people = Object.entries(room.people).filter(([, p]) => now - p.seen < 180000);
   const handleSignIn = async () => {
     try {
       const { auth } = getFirebaseServices();
@@ -362,22 +278,6 @@ export default function Home() {
       setError(error instanceof Error ? error.message : "Sign-out failed.");
     }
   };
-  const saveProfile = async (profileName: string, pic: string) => {
-    if (!client) return;
-    const profile = { name: profileName, pic };
-    try {
-      const { db } = getFirebaseServices();
-      await set(ref(db, `profiles/${client}`), profile);
-      setProfiles((all) => ({ ...all, [client]: profile }));
-      setNaming(false);
-    } catch (error) {
-      const firebaseError = error as { code?: string; message?: string };
-      setError(firebaseError.code === "PERMISSION_DENIED" || firebaseError.code === "database/permission-denied" || firebaseError.message?.includes("PERMISSION_DENIED")
-        ? "Firebase Realtime Database denied access to your profile. Check that your database rules allow users to write their own profile."
-        : error instanceof Error ? error.message : "Cannot save your profile.");
-    }
-  };
-
   useEffect(() => {
     const update = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", update);
@@ -393,7 +293,7 @@ export default function Home() {
             <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
             </button>
-            <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name}</span></button>
+            <span className="who">{user.photoURL && <img className="face" src={user.photoURL} alt="" referrerPolicy="no-referrer" />}<span className="user-name">{user.displayName ?? user.email}</span></span>
             <button className="sign-out" onClick={() => void handleSignOut()}>Sign out</button>
             <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
             <button
@@ -460,24 +360,9 @@ export default function Home() {
       </section>
 
       <aside>
-        <nav>{(["chat", "notes", "config"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
-        {tab === "chat" && (
-          <div className="panel">
-            <div className="feed">{[...room.log].reverse().map((e) => e.chat ? <p key={e.id} className="msg"><Face p={profiles[e.by ?? ""]} /><span><b>{profiles[e.by ?? ""]?.name ?? e.who}</b> {e.text}</span></p> : <p key={e.id} className="event">{e.who && <b>@{e.who}</b>} {e.text}</p>)}</div>
-            <form onSubmit={submit((f) => void sync({ op: "chat", text: str(f, "m") }))}><input name="m" placeholder="Message…" maxLength={500} /><button>Send</button></form>
-            <h2>Participants ({people.length})</h2>
-            {people.map(([id, p]) => <p key={id} className="row"><span className="who"><Face p={profiles[id]} />{profiles[id]?.name ?? p.name}{id === client && " (you)"}</span><small>{now - p.seen < 45000 ? "here" : "away"}</small></p>)}
-          </div>
-        )}
+        <nav>{(["extras", "config"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
         {(
-          <div className={tab === "notes" ? "panel" : "hidden"}>
-            <h2>Case notes</h2>
-            {/* Saved when you click away, so typing is never overwritten by a sync */}
-            <textarea placeholder="Write notes for this session" value={notes ?? room.notes} onChange={(e) => setNotes(e.target.value)}
-              onBlur={async () => { if (notes !== null) { if (await sync({ op: "notes", text: notes })) setNotes(null); } }} />
-            <h2>Missions</h2>
-            <form onSubmit={submit((f) => void sync({ op: "addTodo", text: str(f, "t") }))}><input name="t" placeholder="Add an item" /><button>+</button></form>
-            {room.todos.map((t) => <p key={t.id} className="row"><label><input type="checkbox" checked={t.completed} onChange={() => void sync({ op: "toggleTodo", id: t.id })} /> <span className={t.completed ? "struck" : ""}>{t.text}</span></label><button aria-label="Delete" onClick={() => void sync({ op: "removeTodo", id: t.id })}>×</button></p>)}
+          <div className={tab === "extras" ? "panel" : "hidden"}>
             <h2>My video (only you)</h2>
             <form onSubmit={submit((f) => { const v = str(f, "v"); setMyVideo(v); localStorage.setItem("video", v); })}><input name="v" placeholder="YouTube link" /><button>Save & watch</button></form>
             <Video url={myVideo} />
@@ -535,21 +420,6 @@ export default function Home() {
       </aside>
 
       {signal && <button className="signal" onClick={() => setSignal("")}><div><Bat /></div><p>{signal} finished. Tap to dismiss.</p></button>}
-      {naming && (
-        <div className="signal">
-          <form className="profile" onSubmit={(e) => {
-            e.preventDefault();
-            const v = str(new FormData(e.currentTarget), "who").slice(0, 24);
-            if (!v) return;
-            void saveProfile(v, photo);
-          }}>
-            <Face p={{ name: name || "?", pic: photo }} />
-            <label>Profile picture <input type="file" accept="image/*" onChange={async (e) => { const file = e.target.files?.[0]; if (file) { try { setPhoto(await shrink(file)); } catch (error) { setError(error instanceof Error ? error.message : "Cannot read that image."); } } }} /></label>
-            <input name="who" placeholder="Your name" defaultValue={name} autoFocus required />
-            <button>Save profile</button>
-          </form>
-        </div>
-      )}
       </>}
     </main>
   );
