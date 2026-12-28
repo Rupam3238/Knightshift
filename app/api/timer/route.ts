@@ -1,6 +1,6 @@
 import { Redis } from "@upstash/redis";
 import { NextResponse } from "next/server";
-import { DEFAULT_ROOM_STATE, isRoomState, type RoomState } from "@/lib/room";
+import { DEFAULT_ROOM_STATE, isRoomState, normalizeRoomState, type RoomState } from "@/lib/room";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,16 +24,19 @@ export async function GET() {
   try {
     const redis = getRedis();
     if (!redis) {
-      roomGlobal.__betterPomoDevRoom ??= structuredClone(DEFAULT_ROOM_STATE);
+      roomGlobal.__betterPomoDevRoom =
+        normalizeRoomState(roomGlobal.__betterPomoDevRoom) ?? structuredClone(DEFAULT_ROOM_STATE);
       return NextResponse.json(roomGlobal.__betterPomoDevRoom, { headers: { "Cache-Control": "no-store" } });
     }
 
     const existing = await redis.get<unknown>(ROOM_KEY);
     if (existing !== null) {
-      if (!isRoomState(existing)) {
+      const room = normalizeRoomState(existing);
+      if (!room) {
         return NextResponse.json({ error: "Stored room state is invalid." }, { status: 500 });
       }
-      return NextResponse.json(existing, { headers: { "Cache-Control": "no-store" } });
+      if (!isRoomState(existing)) await redis.set(ROOM_KEY, room);
+      return NextResponse.json(room, { headers: { "Cache-Control": "no-store" } });
     }
 
     await redis.set(ROOM_KEY, DEFAULT_ROOM_STATE, { nx: true });

@@ -24,7 +24,7 @@ Without Redis credentials, local development uses shared in-memory state, so mul
 3. Confirm that `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are added to the Vercel project environment variables. If they were not auto-added, copy the REST URL and token from the Upstash database into those exact variable names.
 4. Redeploy after connecting the database.
 
-The app stores the complete room as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`; `POST /api/timer` validates and replaces the shared state.
+The app stores the complete room—including the selected timer screen and editable focus/break timer presets—as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`, migrates the previous room-state shape when encountered, and validates/replaces state through `POST /api/timer`.
 
 ## Browser behavior
 
