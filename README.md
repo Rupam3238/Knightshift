@@ -6,7 +6,7 @@ A single, public Pomodoro room built with Next.js App Router and Upstash Redis. 
 
 1. Install Node.js 20.9 or later.
 2. Run `npm install`.
-3. Create a Redis database in Upstash and copy its REST URL and token into `.env.local`:
+3. Optionally connect Upstash Redis by copying its REST URL and token into `.env.local`:
 
    ```dotenv
    UPSTASH_REDIS_REST_URL=https://...
@@ -15,7 +15,7 @@ A single, public Pomodoro room built with Next.js App Router and Upstash Redis. 
 
 4. Run `npm run dev`, then open `http://localhost:3000`.
 
-The timer API returns an explicit configuration error if these Redis credentials are missing. It never silently falls back to per-process or browser-only storage.
+Without Redis credentials, local development uses shared in-memory state, so multiple tabs on the same dev server can collaborate while the server is running. Vercel deployments require Upstash credentials and never use this development fallback.
 
 ## Deploy to Vercel
 

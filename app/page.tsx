@@ -13,9 +13,8 @@ type Preset = { title: string; seconds: number; label: string };
 
 const PRESETS: Preset[] = [
   { title: "Meditation", seconds: 5 * 60, label: "5" },
-  { title: "Focus", seconds: 25 * 60, label: "25" },
-  { title: "Deep work", seconds: 55 * 60, label: "55" },
-  { title: "Long session", seconds: 90 * 60, label: "1.5" },
+  { title: "Work", seconds: 55 * 60, label: "55" },
+  { title: "Work", seconds: 90 * 60, label: "1.5" },
 ];
 
 const MODE_LABELS: Record<Mode, string> = {
@@ -277,7 +276,7 @@ export default function Home() {
         <div className="brand-name">BetterPomo</div>
         <button className="top-link" type="button">Dashboard</button>
         <span className="top-divider" />
-        <button className="session-name" type="button">Shared focus room</button>
+        <button className="session-name" type="button">Himalayan Training Session</button>
         <span className="room-pill">PUBLIC <span className="online-dot" /></span>
         <div className="top-actions">
           <button aria-label="Enable notifications" className="icon-button" onClick={() => void enableNotifications()}>♧</button>
@@ -303,7 +302,7 @@ export default function Home() {
       <div className="workspace">
         <section className="timer-stage" aria-label="Shared Pomodoro timer">
           <div className="stage-heading">
-            <p className="eyebrow">SHARED FOCUS ROOM</p>
+            <p className="eyebrow">HIMALAYAN TRAINING SESSION</p>
             <p className="stage-subtitle">{room.status === "running" ? `${MODE_LABELS[room.mode]} session in progress` : "Select a timer to start"}</p>
           </div>
 
@@ -317,15 +316,15 @@ export default function Home() {
 
           {room.status === "paused" && remaining === room.durations[room.mode] ? (
             <div className="preset-grid">
-              {PRESETS.map((preset, index) => (
+              {PRESETS.map((preset) => (
                 <button
                   type="button"
                   className="preset-card"
-                  key={preset.title}
+                  key={`${preset.title}-${preset.seconds}`}
                   onClick={() => changeMode("focus", preset.seconds)}
                 >
                   <strong>{preset.label}</strong>
-                  <span>{index === 3 ? "hr" : "min"}</span>
+                  <span>{preset.seconds >= 60 * 60 ? "hr" : "min"}</span>
                   <small>{preset.title}</small>
                 </button>
               ))}

@@ -7,10 +7,14 @@ export const dynamic = "force-dynamic";
 
 const ROOM_KEY = "room:state";
 
+type RoomGlobal = typeof globalThis & { __betterPomoDevRoom?: RoomState };
+const roomGlobal = globalThis as RoomGlobal;
+
 function getRedis() {
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!url || !token) {
+    if (process.env.NODE_ENV === "development") return null;
     throw new Error("Upstash Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN.");
   }
   return new Redis({ url, token });
@@ -19,6 +23,11 @@ function getRedis() {
 export async function GET() {
   try {
     const redis = getRedis();
+    if (!redis) {
+      roomGlobal.__betterPomoDevRoom ??= structuredClone(DEFAULT_ROOM_STATE);
+      return NextResponse.json(roomGlobal.__betterPomoDevRoom, { headers: { "Cache-Control": "no-store" } });
+    }
+
     const existing = await redis.get<unknown>(ROOM_KEY);
     if (existing !== null) {
       if (!isRoomState(existing)) {
@@ -55,6 +64,11 @@ export async function POST(request: Request) {
 
   try {
     const redis = getRedis();
+    if (!redis) {
+      roomGlobal.__betterPomoDevRoom = structuredClone(state);
+      return NextResponse.json(state, { headers: { "Cache-Control": "no-store" } });
+    }
+
     await redis.set<RoomState>(ROOM_KEY, state);
     return NextResponse.json(state, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
