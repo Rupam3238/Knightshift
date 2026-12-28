@@ -1,0 +1,33 @@
+# BetterPomo shared room
+
+A single, public Pomodoro room built with Next.js App Router and Upstash Redis. There are no accounts or room codes: everyone who visits `/` shares the same timer, settings, notes, and task list. Shared writes are last-write-wins and are polled every five seconds.
+
+## Run locally
+
+1. Install Node.js 20.9 or later.
+2. Run `npm install`.
+3. Create a Redis database in Upstash and copy its REST URL and token into `.env.local`:
+
+   ```dotenv
+   UPSTASH_REDIS_REST_URL=https://...
+   UPSTASH_REDIS_REST_TOKEN=...
+   ```
+
+4. Run `npm run dev`, then open `http://localhost:3000`.
+
+The timer API returns an explicit configuration error if these Redis credentials are missing. It never silently falls back to per-process or browser-only storage.
+
+## Deploy to Vercel
+
+1. Push this project to a Git provider and import it in Vercel.
+2. In the Vercel project, open **Storage** (or **Integrations / Marketplace**) and create or connect an **Upstash Redis** database.
+3. Confirm that `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are added to the Vercel project environment variables. If they were not auto-added, copy the REST URL and token from the Upstash database into those exact variable names.
+4. Redeploy after connecting the database.
+
+The app stores the complete room as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`; `POST /api/timer` validates and replaces the shared state.
+
+## Browser behavior
+
+Each open page calculates countdown time from the shared UTC `endTime`, updates its display locally, and reconciles with the API every five seconds. Sound and notifications are local to each browser; click **Enable sound & notifications** once to grant notification permission. The Wake Lock button is available in supported browsers while the page is open.
+
+Anyone with the URL can modify the shared timer and its data. Do not put private information in this room.
