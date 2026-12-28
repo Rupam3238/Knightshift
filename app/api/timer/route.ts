@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { Redis } from "@upstash/redis";
 import { NextResponse } from "next/server";
-import { apply, initialRoom, settle, type Action, type Room } from "@/lib/room";
+import { apply, initialRoom, normalizeRoom, settle, type Action, type Room } from "@/lib/room";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +38,13 @@ async function handle(req: Request, action?: Action & { pic?: string }) {
       const [stored, profiles] = redis
         ? await redis.pipeline().get("room:state").hgetall("room:profiles").exec<[Room | null, Record<string, Profile> | null]>()
         : [g.room, g.profiles];
-      if (stored?.v === 3 && !settle(structuredClone(stored), Date.now())) return reply(stored, profiles ?? null, you);
+      if (stored?.v === 3) {
+        const room = normalizeRoom(stored);
+        const needsMigration = room.longEvery !== stored.longEvery || room.longSeconds !== stored.longSeconds;
+        if (!needsMigration && !settle(structuredClone(room), Date.now())) {
+          return reply(room, profiles ?? null, you);
+        }
+      }
     }
 
     let locked = false;
@@ -49,7 +55,7 @@ async function handle(req: Request, action?: Action & { pic?: string }) {
     if (redis && !locked) throw new Error("Room is busy, try again.");
     try {
       const stored = redis ? await redis.get<Room>("room:state") : g.room;
-      const room = stored?.v === 3 ? stored : initialRoom();
+      const room = stored?.v === 3 ? normalizeRoom(stored) : initialRoom();
       const now = Date.now();
       settle(room, now);
       if (action) {

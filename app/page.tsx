@@ -1,6 +1,6 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { apply, initialRoom, nextBreak, type Action, type Kind, type Room } from "@/lib/room";
+import { apply, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, type Action, type Kind, type Room } from "@/lib/room";
 
 const clock = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -53,6 +53,72 @@ const Switch = ({ on, label, hint, toggle }: { on: boolean; label: string; hint?
   </button>
 );
 
+function LongBreakSettings({
+  every,
+  seconds,
+  onSave,
+}: {
+  every: number;
+  seconds: number;
+  onSave: (every: number, seconds: number) => void;
+}) {
+  const [everyDraft, setEveryDraft] = useState(String(every));
+  const [minutesDraft, setMinutesDraft] = useState(String(Math.round(seconds / 60)));
+
+  useEffect(() => {
+    setEveryDraft(String(every));
+    setMinutesDraft(String(Math.round(seconds / 60)));
+  }, [every, seconds]);
+
+  const everyValue = Number(everyDraft);
+  const minutesValue = Number(minutesDraft);
+  const valid =
+    everyDraft.trim() !== "" &&
+    minutesDraft.trim() !== "" &&
+    Number.isInteger(everyValue) &&
+    everyValue >= 0 &&
+    everyValue <= 100 &&
+    Number.isInteger(minutesValue) &&
+    minutesValue >= 1 &&
+    minutesValue <= 1440;
+
+  return (
+    <form
+      className="long-break-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) onSave(everyValue, minutesValue * 60);
+      }}
+    >
+      <label>
+        <span>Every (0 turns off)</span>
+        <input
+          aria-label="Long break interval in focus sessions"
+          type="number"
+          min="0"
+          max="100"
+          step="1"
+          value={everyDraft}
+          onChange={(event) => setEveryDraft(event.target.value)}
+        />
+      </label>
+      <label>
+        <span>Length (minutes)</span>
+        <input
+          aria-label="Long break duration in minutes"
+          type="number"
+          min="1"
+          max="1440"
+          step="1"
+          value={minutesDraft}
+          onChange={(event) => setMinutesDraft(event.target.value)}
+        />
+      </label>
+      <button className="solid" type="submit" disabled={!valid}>Save long break</button>
+    </form>
+  );
+}
+
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
   const [tab, setTab] = useState<"chat" | "notes" | "config">("chat");
@@ -68,6 +134,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [signal, setSignal] = useState("");
   const [awake, setAwake] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   const [alerts, setAlerts] = useState(false);
   const [myVideo, setMyVideo] = useState("");
   const [notes, setNotes] = useState<string | null>(null);
@@ -180,6 +247,9 @@ export default function Home() {
 
   const focusTimer = room.timers.find((t) => t.id === room.focusId) ?? active;
   const suggested = room.pick === "break" ? nextBreak(room, focusTimer) : room.focusId;
+  const availableTimers = room.pick === "break" && suggested === LONG_BREAK_ID
+    ? [...room.timers.filter((t) => t.kind === room.pick), longBreakTimer(room)]
+    : room.timers.filter((t) => t.kind === room.pick);
   const enable = async () => { ctx(); if ("Notification" in window) setAlerts((await Notification.requestPermission()) === "granted"); };
   const wake = async () => {
     try {
@@ -189,21 +259,48 @@ export default function Home() {
       lock.current.addEventListener("release", () => { lock.current = null; setAwake(false); });
     } catch { setError("Wake lock is not available here."); }
   };
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setError("Fullscreen is not available in this browser.");
+    }
+  };
   const submit = (fn: (form: FormData) => void) => (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault(); fn(new FormData(e.currentTarget)); e.currentTarget.reset();
   };
   const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
   const people = Object.entries(room.people).filter(([, p]) => now - p.seen < 180000);
 
+  useEffect(() => {
+    const update = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+
   return (
     <main className="shell">
       <header>
         <Bat /><b className="brand">Knightshift</b><span className="title">Gotham Training Session</span>
         <div className="actions">
-          <button onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">Share</button>
-          <button onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())}>Fullscreen</button>
-          <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? ""); setNaming(true); }}><Face p={profiles[client]} />{name || "Set name"}</button>
+          <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
+          </button>
+          <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name || "Set name"}</span></button>
           <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
+          <button
+            className="fullscreen-button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            title={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              {fullscreen
+                ? <path d="M8 3v5H3M16 3v5h5M3 16h5v5m13-5h-5v5" />
+                : <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />}
+            </svg>
+          </button>
         </div>
       </header>
       {error && <p className="banner" role="alert">{error}</p>}
@@ -217,7 +314,7 @@ export default function Home() {
         <Video url={room.live} />
         {room.status === "idle" && !room.stopwatch ? (
           <div className="grid">
-            {room.timers.filter((t) => t.kind === room.pick).map((t) => (
+            {availableTimers.map((t) => (
               <button className={t.id === suggested ? "card suggested" : "card"} key={t.id} onClick={() => void sync({ op: "start", id: t.id })}>
                 <strong>{t.seconds >= 3600 ? +(t.seconds / 3600).toFixed(1) : t.seconds / 60}</strong>
                 <span>{t.seconds >= 3600 ? "hr" : "min"}</span><small>{t.name}</small>
@@ -302,8 +399,14 @@ export default function Home() {
             })}
             <section className="box">
               <h2>Long break</h2>
-              <label className="row"><span>Every</span><select value={room.longEvery} onChange={(e) => void sync({ op: "longEvery", value: +e.target.value })}>{[0, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n ? `${n} sessions` : "Off"}</option>)}</select></label>
-              <label className="row"><span>Length</span><select value={room.longId} onChange={(e) => void sync({ op: "setLong", id: e.target.value })}>{room.timers.filter((t) => t.kind === "break").map((t) => <option key={t.id} value={t.id}>{clock(t.seconds)}</option>)}</select></label>
+              <LongBreakSettings
+                every={room.longEvery}
+                seconds={room.longSeconds}
+                onSave={(every, seconds) => {
+                  void sync({ op: "longEvery", value: every });
+                  void sync({ op: "longSeconds", value: seconds });
+                }}
+              />
               <button className="solid wide-btn" onClick={() => void sync({ op: "newCycle" })}>Reset count ({room.rounds} done)</button>
             </section>
             <section className="box">

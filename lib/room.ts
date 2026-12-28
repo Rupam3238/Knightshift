@@ -6,6 +6,7 @@ export type Room = {
   v: 3;
   rounds: number; // finished focus sessions
   longEvery: number; // 0 turns long breaks off
+  longSeconds: number;
   longId: string;
   pick: Kind; // which cards the idle screen offers
   status: "idle" | "running" | "paused";
@@ -28,19 +29,44 @@ export type Room = {
 };
 export type Action = { op: string; who?: string; client?: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
 
+export const LONG_BREAK_ID = "long-break";
 const timer = (id: string, name: string, min: number, kind: Kind): Timer => ({ id, name, seconds: min * 60, kind });
 export const initialRoom = (): Room => ({
-  v: 3, rounds: 0, longEvery: 2, longId: "b15", pick: "focus", status: "idle", stopwatch: false, activeId: "w55", endTime: null, startTime: null, seconds: 3300,
+  v: 3, rounds: 0, longEvery: 2, longSeconds: 15 * 60, longId: "b15", pick: "focus", status: "idle", stopwatch: false, activeId: "w55", endTime: null, startTime: null, seconds: 3300,
   timers: [timer("med", "Meditation", 5, "focus"), timer("w55", "Work", 55, "focus"), timer("w90", "Work", 90, "focus"),
     timer("b5", "Break", 5, "break"), timer("b10", "Break", 10, "break"), timer("b15", "Break", 15, "break")],
   breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, notes: "", todos: [], log: [], people: {}, live: "", done: null,
+});
+
+export function normalizeRoom(value: Room | null): Room {
+  if (!value || value.v !== 3 || !Array.isArray(value.timers)) return initialRoom();
+  const legacyLongTimer = value.timers.find((item) => item.id === value.longId && item.kind === "break");
+  const longSeconds =
+    Number.isInteger(value.longSeconds) && value.longSeconds >= 60 && value.longSeconds <= 86400
+      ? value.longSeconds
+      : legacyLongTimer?.seconds ?? 15 * 60;
+  const longEvery =
+    Number.isInteger(value.longEvery) && value.longEvery >= 0 && value.longEvery <= 100
+      ? value.longEvery
+      : 2;
+  return { ...value, longSeconds, longEvery };
+}
+
+export const longBreakTimer = (r: Room): Timer => ({
+  id: LONG_BREAK_ID,
+  name: "Long break",
+  seconds: r.longSeconds,
+  kind: "break",
 });
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const log = (r: Room, who: string, text: string, chat = false, by = "") => {
   r.log = [...r.log, { id: uid(), who, text, chat, by }].slice(-80);
 };
-const active = (r: Room) => r.timers.find((t) => t.id === r.activeId) ?? r.timers[0];
+const active = (r: Room) =>
+  r.timers.find((t) => t.id === r.activeId) ??
+  (r.activeId === LONG_BREAK_ID ? longBreakTimer(r) : undefined) ??
+  r.timers[0];
 
 function start(r: Room, t: Timer, now: number) {
   Object.assign(r, { activeId: t.id, pick: "focus", stopwatch: false, status: "running", seconds: t.seconds, endTime: now + t.seconds * 1000 });
@@ -48,7 +74,10 @@ function start(r: Room, t: Timer, now: number) {
 }
 
 // Sessions shorter than 10 minutes (meditation) do not count towards a long break.
-export const nextBreak = (r: Room, t: Timer) => (t.seconds >= 600 && r.longEvery && r.rounds && r.rounds % r.longEvery === 0 ? r.longId : r.breakId);
+export const nextBreak = (r: Room, t: Timer) =>
+  t.seconds >= 600 && r.longEvery && r.rounds && r.rounds % r.longEvery === 0
+    ? LONG_BREAK_ID
+    : r.breakId;
 
 // Moves a finished countdown on to its next step. Returns true if the room changed.
 export function settle(r: Room, now: number) {
@@ -61,7 +90,8 @@ export function settle(r: Room, now: number) {
   const auto = t.kind === "focus" ? r.autoBreak : r.autoFocus;
   if (t.kind === "focus" && t.seconds >= 600) r.rounds++;
   r.pick = t.kind === "focus" ? "break" : "focus";
-  const next = r.timers.find((x) => x.id === (t.kind === "focus" ? nextBreak(r, t) : r.focusId));
+  const nextId = t.kind === "focus" ? nextBreak(r, t) : r.focusId;
+  const next = nextId === LONG_BREAK_ID ? longBreakTimer(r) : r.timers.find((x) => x.id === nextId);
   // Only chain if the room was checked soon after the end, not hours later.
   if (auto && next && now - end < 60_000) start(r, next, now);
   return true;
@@ -70,7 +100,7 @@ export function settle(r: Room, now: number) {
 export function apply(r: Room, a: Action, now: number) {
   const who = (a.who ?? "").slice(0, 24) || "someone";
   const text = (a.text ?? "").slice(0, 500);
-  const t = r.timers.find((x) => x.id === a.id);
+  const t = r.timers.find((x) => x.id === a.id) ?? (a.id === LONG_BREAK_ID ? longBreakTimer(r) : undefined);
   switch (a.op) {
     case "start": if (t) { start(r, t, now); log(r, who, `started ${t.name}`); } break;
     case "pause":
@@ -116,7 +146,12 @@ export function apply(r: Room, a: Action, now: number) {
       break;
     }
     case "setLong": if (t?.kind === "break") r.longId = t.id; break;
-    case "longEvery": r.longEvery = Math.min(8, Math.max(0, Math.round(a.value ?? 0))); break;
+    case "longEvery":
+      if (Number.isFinite(a.value)) r.longEvery = Math.min(100, Math.max(0, Math.round(a.value!)));
+      break;
+    case "longSeconds":
+      if (Number.isFinite(a.value)) r.longSeconds = Math.min(86400, Math.max(60, Math.round(a.value!)));
+      break;
     case "newCycle": r.rounds = 0; break;
     case "autoBreak": r.autoBreak = !!a.flag; break;
     case "autoFocus": r.autoFocus = !!a.flag; break;

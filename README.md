@@ -26,6 +26,8 @@ Without Redis credentials, local development uses shared in-memory state, so mul
 
 The app stores the complete room—including the selected timer screen and editable focus/break timer presets—as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`, migrates the previous room-state shape when encountered, and validates/replaces state through `POST /api/timer`.
 
+Long breaks have an independent interval (0–100 completed focus sessions; 0 disables them) and duration (1–1440 minutes), so they do not need to match a regular break preset.
+
 ## Browser behavior
 
 Each open page calculates countdown time from the shared UTC `endTime`, updates its display locally, and reconciles with the API every five seconds. Sound and notifications are local to each browser; click **Enable sound & notifications** once to grant notification permission. The Wake Lock button is available in supported browsers while the page is open.

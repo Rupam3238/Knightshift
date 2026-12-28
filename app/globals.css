@@ -6,12 +6,17 @@
 :root { color-scheme: dark; --bg: #131315; --line: #2c2c30; --muted: #85858d; --bat: #3b82f6; }
 body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakarta Sans", system-ui, sans-serif; }
 @layer components {
-  .shell { @apply grid min-h-screen md:h-screen md:grid-cols-[1fr_320px]; grid-template-rows: auto minmax(0, 1fr); }
+  .shell { @apply grid min-h-screen md:h-screen md:grid-cols-[minmax(0,1fr)_320px]; grid-template-rows: auto minmax(0, 1fr); }
   header { @apply col-span-full flex flex-wrap items-center gap-4 px-5 py-3; border-bottom: 1px solid var(--line); }
   .brand { @apply text-xl; }
   .title { @apply font-medium; }
   .bat { width: 36px; fill: var(--bat); }
-  .actions { @apply ml-auto flex gap-4; }
+  .actions { @apply ml-auto flex items-center gap-4; }
+  .actions button { @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-1; color: #d4d4d8; }
+  .actions button:hover { color: #fff; }
+  .actions svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .fullscreen-button { width: 36px; }
+  .share-button { white-space: nowrap; }
   .banner { @apply fixed bottom-3 left-3 z-20 m-0 rounded-lg bg-red-950 px-4 py-2; }
   .stage { @apply overflow-y-auto px-4 py-8 mx-auto w-full max-w-md; }
   aside { @apply flex min-h-0 flex-col; border-left: 1px solid var(--line); }
@@ -83,6 +88,11 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .icon:hover { background: #2c2c33; color: #fff; }
   .box input.mins { flex: 0 0 68px; }
   .box input { @apply py-1.5 text-sm; }
+  .long-break-form { @apply grid gap-3; }
+  .long-break-form label { @apply flex items-center justify-between gap-3; }
+  .long-break-form label span { @apply text-sm; color: #c4c4cc; }
+  .long-break-form input { @apply w-20 text-right tabular-nums; }
+  .long-break-form button { @apply justify-self-start; }
   .solid { @apply rounded-lg px-3 py-1.5 text-sm; background: #2a2a31; }
   .solid:hover { background: var(--bat); color: #fff; }
   button:focus-visible { outline: 2px solid var(--bat); outline-offset: 2px; }
@@ -90,4 +100,74 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
 @layer components {
   .panel form button, .profile button { @apply shrink-0 rounded-lg px-3 text-sm; background: #2a2a31; }
   .panel form button:hover, .profile button:hover { background: var(--bat); color: #fff; }
+}
+
+@media (max-width: 760px) {
+  html, body { min-height: 100%; }
+  body { overflow-x: hidden; }
+  .shell {
+    min-height: 100dvh;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(440px, auto);
+  }
+  header {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bat brand actions"
+      "title title title";
+    gap: 7px 10px;
+    padding: 10px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+  }
+  .bat { grid-area: bat; width: 29px; }
+  .brand { grid-area: brand; align-self: center; font-size: 18px; }
+  .title { grid-area: title; overflow: hidden; color: #b8b8c0; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .actions { grid-area: actions; margin-left: 0; gap: 3px; }
+  .actions button { min-width: 34px; min-height: 34px; padding: 4px; }
+  .actions .share-button span, .actions .user-name { display: none; }
+  .actions .who { width: 34px; }
+  .actions .face { width: 25px; height: 25px; }
+  .fullscreen-button { width: 36px; }
+  .stage {
+    grid-column: 1;
+    width: 100%;
+    max-width: none;
+    overflow: visible;
+    padding: 22px 16px 28px;
+  }
+  .heading { line-height: 1.8; }
+  .heading small { display: inline-block; line-height: 1.5; }
+  .auto { margin-top: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .card { min-width: 0; min-height: 0; aspect-ratio: 1; border-radius: 16px; }
+  .card strong { font-size: clamp(30px, 9vw, 40px); }
+  .wide { min-height: 50px; }
+  .run { padding: clamp(28px, 8vh, 72px) 4px 20px; }
+  .time { font-size: clamp(58px, 17vw, 88px); }
+  .options { gap: 8px; }
+  .options.center { flex-wrap: wrap; }
+  .options.center button { min-height: 38px; }
+  aside {
+    grid-column: 1;
+    min-height: 60vh;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav { position: sticky; top: 0; z-index: 5; background: var(--bg); }
+  .panel { min-height: 380px; overflow: visible; }
+  .panel.config { overflow: visible; }
+  .feed { height: min(38vh, 320px); min-height: 200px; flex: 0 1 auto; }
+}
+
+@media (max-width: 360px) {
+  header { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 6px; padding-right: max(8px, env(safe-area-inset-right)); padding-left: max(8px, env(safe-area-inset-left)); }
+  .bat { width: 25px; }
+  .brand { font-size: 16px; }
+  .actions { gap: 0; }
+  .actions button { min-width: 30px; }
+  .actions .who { width: 30px; }
+  .fullscreen-button { width: 32px; }
+  .stage { padding-right: 12px; padding-left: 12px; }
 }
