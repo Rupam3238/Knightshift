@@ -47,6 +47,12 @@ function noise(type: BiquadFilterType, freq: number) {
   return gain;
 }
 
+const Switch = ({ on, label, hint, toggle }: { on: boolean; label: string; hint?: string; toggle: () => void }) => (
+  <button type="button" className="switch-row" role="switch" aria-checked={on} onClick={toggle}>
+    <span>{label}{hint && <small>{hint}</small>}</span><i className="switch" />
+  </button>
+);
+
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
   const [tab, setTab] = useState<"chat" | "notes" | "config">("chat");
@@ -187,9 +193,6 @@ export default function Home() {
     e.preventDefault(); fn(new FormData(e.currentTarget)); e.currentTarget.reset();
   };
   const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-  const Switch = ({ on, op, label }: { on: boolean; op: string; label: string }) => (
-    <button className="switch-row" role="switch" aria-checked={on} onClick={() => void sync({ op, flag: !on })}><span>{label}</span><i className={on ? "switch on" : "switch"} /></button>
-  );
   const people = Object.entries(room.people).filter(([, p]) => now - p.seen < 180000);
 
   return (
@@ -207,7 +210,10 @@ export default function Home() {
 
       <section className="stage">
         <p className="heading">Gotham Training Session<br /><small>{running ? "On patrol" : room.status === "paused" ? "Paused" : room.pick === "break" ? "Choose your break" : "Select a timer to start"}{room.longEvery > 0 && ` · ${room.rounds} done, long break every ${room.longEvery}`}</small></p>
-        <div className="options"><Switch on={room.autoBreak} op="autoBreak" label="Auto-start break" /><Switch on={room.autoFocus} op="autoFocus" label="Auto-start next session" /><button onClick={() => setTab("config")}>Configure</button></div>
+        <div className="box auto">
+          <Switch on={room.autoBreak} label="Auto-start break" toggle={() => void sync({ op: "autoBreak", flag: !room.autoBreak })} />
+          <Switch on={room.autoFocus} label="Auto-start next session" toggle={() => void sync({ op: "autoFocus", flag: !room.autoFocus })} />
+        </div>
         <Video url={room.live} />
         {room.status === "idle" && !room.stopwatch ? (
           <div className="grid">
@@ -267,27 +273,43 @@ export default function Home() {
         )}
         
         {tab === "config" && (
-          <div className="panel">
-            <div className="options center">{["Pomodoro", "Running Timer"].map((m, i) => <button key={m} className={room.stopwatch === !!i ? "primary" : ""} onClick={() => void sync({ op: "stopwatch", flag: !!i })}>{m}</button>)}</div>
-            {(["focus", "break"] as Kind[]).map((kind) => (
-              <div key={kind}>
-                <h2>{kind}</h2>
-                <Switch on={kind === "focus" ? room.autoFocus : room.autoBreak} op={kind === "focus" ? "autoFocus" : "autoBreak"} label={kind === "focus" ? "Start selected focus after a break" : "Start selected break after focus"} />
-                {room.timers.filter((t) => t.kind === kind).map((t) => (
-                  <p key={t.id} className="row"><button onClick={() => void sync({ op: "select", id: t.id })}>{(kind === "focus" ? room.focusId : room.breakId) === t.id ? "● " : "○ "}{t.name}</button><span className="num">{clock(t.seconds)}</span><button aria-label="Edit timer" onClick={() => setEditing(editing === t.id ? "" : t.id)}>✎</button><button aria-label="Remove timer" onClick={() => void sync({ op: "removeTimer", id: t.id })}>×</button></p>
-                ))}
-                {room.timers.filter((t) => t.kind === kind && t.id === editing).map((t) => (
-                  <form key={t.id} onSubmit={submit((f) => { void sync({ op: "editTimer", id: t.id, text: str(f, "n"), value: +str(f, "d") }); setEditing(""); })}><input name="n" defaultValue={t.name} /><input name="d" type="number" min="1" max="1440" defaultValue={t.seconds / 60} required /><button>Save</button></form>
-                ))}
-                <form onSubmit={submit((f) => void sync({ op: "addTimer", kind, text: str(f, "n"), value: +str(f, "d") }))}><input name="n" placeholder="Name" /><input name="d" type="number" min="1" max="1440" placeholder="min" required /><button>Add</button></form>
-              </div>
-            ))}
-            <h2>Long break</h2>
-            <label className="row"><span>After how many sessions</span><select value={room.longEvery} onChange={(e) => void sync({ op: "longEvery", value: +e.target.value })}>{[0, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n || "Off"}</option>)}</select></label>
-            <label className="row"><span>Long break length</span><select value={room.longId} onChange={(e) => void sync({ op: "setLong", id: e.target.value })}>{room.timers.filter((t) => t.kind === "break").map((t) => <option key={t.id} value={t.id}>{clock(t.seconds)}</option>)}</select></label>
-            <button className="row" onClick={() => void sync({ op: "newCycle" })}>Start the count again ({room.rounds} done)</button>
-            <h2>Live stream (both of you)</h2>
-            <form onSubmit={submit((f) => void sync({ op: "live", text: str(f, "l") }))}><input name="l" placeholder="YouTube link, empty to stop" /><button>Save</button></form>
+          <div className="panel config">
+            <div className="segment">{["Pomodoro", "Running Timer"].map((m, i) => <button key={m} aria-pressed={room.stopwatch === !!i} onClick={() => void sync({ op: "stopwatch", flag: !!i })}>{m}</button>)}</div>
+            {(["focus", "break"] as Kind[]).map((kind) => {
+              const op = kind === "focus" ? "autoFocus" : "autoBreak", on = kind === "focus" ? room.autoFocus : room.autoBreak;
+              return (
+                <section className="box" key={kind}>
+                  <h2>{kind === "focus" ? "Focus timers" : "Break timers"}</h2>
+                  <Switch on={on} label="Auto-start" hint={kind === "focus" ? "Begin focus when a break ends" : "Begin a break when focus ends"} toggle={() => void sync({ op, flag: !on })} />
+                  {room.timers.filter((t) => t.kind === kind).map((t) => {
+                    const picked = (kind === "focus" ? room.focusId : room.breakId) === t.id;
+                    return editing === t.id ? (
+                      <form key={t.id} onSubmit={submit((f) => { void sync({ op: "editTimer", id: t.id, text: str(f, "n"), value: +str(f, "d") }); setEditing(""); })}>
+                        <input name="n" defaultValue={t.name} aria-label="Name" /><input className="mins" name="d" type="number" min="1" max="1440" defaultValue={t.seconds / 60} aria-label="Minutes" required /><button className="solid">Save</button>
+                      </form>
+                    ) : (
+                      <div key={t.id} className={picked ? "timer picked" : "timer"}>
+                        <button className="pick" aria-pressed={picked} onClick={() => void sync({ op: "select", id: t.id })}><i />{t.name}</button>
+                        <span className="num">{clock(t.seconds)}</span>
+                        <button className="icon" aria-label="Edit timer" onClick={() => setEditing(t.id)}>✎</button>
+                        <button className="icon" aria-label="Remove timer" onClick={() => void sync({ op: "removeTimer", id: t.id })}>×</button>
+                      </div>
+                    );
+                  })}
+                  <form onSubmit={submit((f) => void sync({ op: "addTimer", kind, text: str(f, "n"), value: +str(f, "d") }))}><input name="n" placeholder="New timer" /><input className="mins" name="d" type="number" min="1" max="1440" placeholder="min" required /><button className="solid">Add</button></form>
+                </section>
+              );
+            })}
+            <section className="box">
+              <h2>Long break</h2>
+              <label className="row"><span>Every</span><select value={room.longEvery} onChange={(e) => void sync({ op: "longEvery", value: +e.target.value })}>{[0, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n ? `${n} sessions` : "Off"}</option>)}</select></label>
+              <label className="row"><span>Length</span><select value={room.longId} onChange={(e) => void sync({ op: "setLong", id: e.target.value })}>{room.timers.filter((t) => t.kind === "break").map((t) => <option key={t.id} value={t.id}>{clock(t.seconds)}</option>)}</select></label>
+              <button className="solid wide-btn" onClick={() => void sync({ op: "newCycle" })}>Reset count ({room.rounds} done)</button>
+            </section>
+            <section className="box">
+              <h2>Live stream (both of you)</h2>
+              <form onSubmit={submit((f) => void sync({ op: "live", text: str(f, "l") }))}><input name="l" placeholder="YouTube link, empty to stop" /><button className="solid">Save</button></form>
+            </section>
           </div>
         )}
       </aside>
