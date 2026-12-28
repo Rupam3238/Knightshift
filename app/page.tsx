@@ -1,9 +1,9 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
-import { onValue, ref, runTransaction } from "firebase/database";
+import { onDisconnect, onValue, ref, runTransaction, set } from "firebase/database";
 import { getFirebaseServices } from "@/lib/firebase";
-import { apply, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
+import { apply, expireNotes, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
 
 const clock = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -30,6 +30,14 @@ function tone(name: keyof typeof TONES, delay = 0) {
     o.connect(g).connect(a.destination);
     o.start(t); o.stop(t + 0.8);
   });
+}
+const Face = ({ p }: { p?: { name: string; pic: string } }) =>
+  p?.pic ? <img className="face" src={p.pic} alt="" /> : <span className="face">{p?.name?.[0]?.toUpperCase() ?? "?"}</span>;
+async function shrink(file: File) {
+  const img = await createImageBitmap(file), side = Math.min(img.width, img.height), c = document.createElement("canvas");
+  c.width = c.height = 96;
+  c.getContext("2d")!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 96, 96);
+  return c.toDataURL("image/jpeg", 0.8);
 }
 // Looping filtered noise, so no audio files are needed.
 const SOUNDS = [["Gotham rain", "highpass", 1000], ["Batcave hum", "lowpass", 180], ["Night wind", "bandpass", 400]] as const;
@@ -116,12 +124,18 @@ function LongBreakSettings({
 
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
-  const [tab, setTab] = useState<"extras" | "config">("extras");
+  const [tab, setTab] = useState<"chat" | "notes" | "config">("chat");
   const [now, setNow] = useState(0);
+  const [profiles, setProfiles] = useState<Record<string, { name: string; pic: string }>>({});
+  const [client, setClient] = useState("");
+  const [here, setHere] = useState<Record<string, string>>({});
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [ready, setReady] = useState(false);
+  const [naming, setNaming] = useState(false);
+  const [photo, setPhoto] = useState("");
   const [muted, setMuted] = useState(false);
+  const name = profiles[client]?.name ?? user?.displayName ?? user?.email ?? "";
   const [editing, setEditing] = useState("");
   const [error, setError] = useState("");
   const [signal, setSignal] = useState("");
@@ -129,23 +143,34 @@ export default function Home() {
   const [fullscreen, setFullscreen] = useState(false);
   const [alerts, setAlerts] = useState(false);
   const [myVideo, setMyVideo] = useState("");
+  const [notes, setNotes] = useState<string | null>(null);
   const offset = useRef(0), rang = useRef(0), rangAt = useRef(0), settling = useRef(false);
   const lock = useRef<WakeLockSentinel | null>(null);
   const gains = useRef<GainNode[]>([]);
+  const me = useRef({ who: "", client: "" });
+  me.current = { who: name, client };
   const fail = useCallback((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);
-    setError(/permission.denied/i.test(message) ? "Access denied. This Google account is not allowed in this room." : message);
+    setError(/permission.denied/i.test(message) ? "Access denied. This Google account is not on the room's list." : message);
   }, []);
 
   // The transaction shows the change here at once and retries if the other person got in first.
-  const sync = useCallback((action: Action) => {
-    const { db } = getFirebaseServices();
-    void runTransaction(ref(db, "room"), (stored: Room | null) => {
-      const next = normalizeRoom(stored), time = Date.now() + offset.current;
-      settle(next, time);
-      apply(next, action, time);
-      return next;
-    }).then(() => setError(""), fail);
+  const sync = useCallback(async (action: Omit<Action, "who" | "client">): Promise<boolean> => {
+    try {
+      const { db } = getFirebaseServices();
+      await runTransaction(ref(db, "room"), (stored: Room | null) => {
+        const next = normalizeRoom(stored), time = Date.now() + offset.current;
+        settle(next, time);
+        expireNotes(next, time);
+        apply(next, { ...action, ...me.current }, time);
+        return next;
+      });
+      setError("");
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
   }, [fail]);
 
   useEffect(() => {
@@ -159,22 +184,37 @@ export default function Home() {
         setAuthReady(true);
         setReady(false);
         setError("");
+        setHere({});
+        setProfiles({});
+        setClient(nextUser?.uid ?? "");
         if (!nextUser) return;
+        const fallback = { name: nextUser.displayName || nextUser.email || "Knight", pic: nextUser.photoURL || "" };
+        const mine = ref(db, `presence/${nextUser.uid}`);
+        let joined = false;
         stop = [
           onValue(ref(db, ".info/serverTimeOffset"), (s) => { offset.current = s.val() ?? 0; }),
           onValue(ref(db, "room"), (snapshot) => {
             setRoom(normalizeRoom(snapshot.val()));
             setNow(Date.now() + offset.current);
             setReady(true);
+            if (!joined) { joined = true; me.current = { who: me.current.who || fallback.name, client: nextUser.uid }; void sync({ op: "join" }); }
           }, fail),
+          onValue(ref(db, "profiles"), (s) => setProfiles(s.val() ?? {}), fail),
+          onValue(ref(db, "presence"), (s) => setHere(s.val() ?? {}), fail),
+          // Firebase removes the presence entry itself when the connection drops.
+          onValue(ref(db, ".info/connected"), (s) => {
+            if (s.val()) void onDisconnect(mine).remove().then(() => set(mine, fallback.name)).catch(fail);
+          }),
+          () => void set(mine, null).catch(() => {}),
         ];
+        void runTransaction(ref(db, `profiles/${nextUser.uid}`), (p) => p ?? fallback).catch(fail);
       });
       return () => { off(); unsubscribe(); };
     } catch (e) {
       setAuthReady(true);
       fail(e);
     }
-  }, [fail]);
+  }, [fail, sync]);
 
   useEffect(() => {
     setMyVideo(localStorage.getItem("video") ?? "");
@@ -211,16 +251,19 @@ export default function Home() {
     document.title = signal ? "00:00 - Done!" : running ? `${clock(left)} - ${room.stopwatch ? "Patrol" : active.name}` : "Knightshift";
   }, [left, running, room, active, ready, now, signal]);
 
-  // Advance a finished countdown. Returning undefined aborts, so it only happens once.
+  // Finish a countdown or wipe old notes. Returning undefined aborts, so it only happens once.
   useEffect(() => {
-    if (!ready || settling.current || !running || room.stopwatch || left > 0) return;
+    const finished = running && !room.stopwatch && left === 0;
+    const stale = !!room.notes && now - room.notesAt >= 86400000;
+    if (!ready || settling.current || !(finished || stale)) return;
     settling.current = true;
     const { db } = getFirebaseServices();
     void runTransaction(ref(db, "room"), (stored: Room | null) => {
-      const next = normalizeRoom(stored);
-      return settle(next, Date.now() + offset.current) ? next : undefined;
+      const next = normalizeRoom(stored), time = Date.now() + offset.current;
+      const changed = [settle(next, time), expireNotes(next, time)].some(Boolean);
+      return changed ? next : undefined;
     }).catch(fail).finally(() => { settling.current = false; });
-  }, [ready, running, room.stopwatch, left, now, fail]);
+  }, [ready, running, room.stopwatch, room.notes, room.notesAt, left, now, fail]);
 
   // Play, pause and session-change sounds, heard on both devices.
   const before = useRef<{ status: string; id: string } | null>(null);
@@ -261,6 +304,7 @@ export default function Home() {
     e.preventDefault(); fn(new FormData(e.currentTarget)); e.currentTarget.reset();
   };
   const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
+  const people = Object.entries(here);
   const handleSignIn = async () => {
     try {
       const { auth } = getFirebaseServices();
@@ -272,12 +316,31 @@ export default function Home() {
   };
   const handleSignOut = async () => {
     try {
-      await signOut(getFirebaseServices().auth);
+      const { auth, db } = getFirebaseServices();
+      // Leave the participant list while this account is still allowed to write.
+      if (auth.currentUser) await set(ref(db, `presence/${auth.currentUser.uid}`), null).catch(() => {});
+      await signOut(auth);
       setError("");
     } catch (error) {
       setError(error instanceof Error ? error.message : "Sign-out failed.");
     }
   };
+  const saveProfile = async (profileName: string, pic: string) => {
+    if (!client) return;
+    const profile = { name: profileName, pic };
+    try {
+      const { db } = getFirebaseServices();
+      await set(ref(db, `profiles/${client}`), profile);
+      setProfiles((all) => ({ ...all, [client]: profile }));
+      setNaming(false);
+    } catch (error) {
+      const firebaseError = error as { code?: string; message?: string };
+      setError(firebaseError.code === "PERMISSION_DENIED" || firebaseError.code === "database/permission-denied" || firebaseError.message?.includes("PERMISSION_DENIED")
+        ? "Firebase Realtime Database denied access to your profile. Check that your database rules allow users to write their own profile."
+        : error instanceof Error ? error.message : "Cannot save your profile.");
+    }
+  };
+
   useEffect(() => {
     const update = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", update);
@@ -293,7 +356,7 @@ export default function Home() {
             <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
             </button>
-            <span className="who">{user.photoURL && <img className="face" src={user.photoURL} alt="" referrerPolicy="no-referrer" />}<span className="user-name">{user.displayName ?? user.email}</span></span>
+            <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name}</span></button>
             <button className="sign-out" onClick={() => void handleSignOut()}>Sign out</button>
             <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
             <button
@@ -360,9 +423,24 @@ export default function Home() {
       </section>
 
       <aside>
-        <nav>{(["extras", "config"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
+        <nav>{(["chat", "notes", "config"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
+        {tab === "chat" && (
+          <div className="panel">
+            <div className="feed">{[...room.log].reverse().map((e) => e.chat ? <p key={e.id} className="msg"><Face p={profiles[e.by ?? ""]} /><span><b>{profiles[e.by ?? ""]?.name ?? e.who}</b> {e.text}</span></p> : <p key={e.id} className="event">{e.who && <b>@{e.who}</b>} {e.text}</p>)}</div>
+            <form onSubmit={submit((f) => void sync({ op: "chat", text: str(f, "m") }))}><input name="m" placeholder="Message…" maxLength={500} /><button>Send</button></form>
+            <h2>Participants ({people.length})</h2>
+            {people.map(([id, p]) => <p key={id} className="row"><span className="who"><Face p={profiles[id]} />{profiles[id]?.name ?? p}{id === client && " (you)"}</span><small>here</small></p>)}
+          </div>
+        )}
         {(
-          <div className={tab === "extras" ? "panel" : "hidden"}>
+          <div className={tab === "notes" ? "panel" : "hidden"}>
+            <h2>Case notes <small>clears after 24 hours</small></h2>
+            {/* Saved when you click away, so typing is never overwritten by a sync */}
+            <textarea placeholder="Write notes for this session" value={notes ?? room.notes} onChange={(e) => setNotes(e.target.value)}
+              onBlur={async () => { if (notes !== null) { if (await sync({ op: "notes", text: notes })) setNotes(null); } }} />
+            <h2>Missions</h2>
+            <form onSubmit={submit((f) => void sync({ op: "addTodo", text: str(f, "t") }))}><input name="t" placeholder="Add an item" /><button>+</button></form>
+            {room.todos.map((t) => <p key={t.id} className="row"><label><input type="checkbox" checked={t.completed} onChange={() => void sync({ op: "toggleTodo", id: t.id })} /> <span className={t.completed ? "struck" : ""}>{t.text}</span></label><button aria-label="Delete" onClick={() => void sync({ op: "removeTodo", id: t.id })}>×</button></p>)}
             <h2>My video (only you)</h2>
             <form onSubmit={submit((f) => { const v = str(f, "v"); setMyVideo(v); localStorage.setItem("video", v); })}><input name="v" placeholder="YouTube link" /><button>Save & watch</button></form>
             <Video url={myVideo} />
@@ -420,6 +498,21 @@ export default function Home() {
       </aside>
 
       {signal && <button className="signal" onClick={() => setSignal("")}><div><Bat /></div><p>{signal} finished. Tap to dismiss.</p></button>}
+      {naming && (
+        <div className="signal">
+          <form className="profile" onSubmit={(e) => {
+            e.preventDefault();
+            const v = str(new FormData(e.currentTarget), "who").slice(0, 24);
+            if (!v) return;
+            void saveProfile(v, photo);
+          }}>
+            <Face p={{ name: name || "?", pic: photo }} />
+            <label>Profile picture <input type="file" accept="image/*" onChange={async (e) => { const file = e.target.files?.[0]; if (file) { try { setPhoto(await shrink(file)); } catch (error) { setError(error instanceof Error ? error.message : "Cannot read that image."); } } }} /></label>
+            <input name="who" placeholder="Your name" defaultValue={name} autoFocus required />
+            <button>Save profile</button>
+          </form>
+        </div>
+      )}
       </>}
     </main>
   );

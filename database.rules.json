@@ -1,0 +1,20 @@
+{
+  "rules": {
+    "room": {
+      ".read": "auth != null && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true",
+      ".write": "auth != null && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true"
+    },
+    "profiles": {
+      ".read": "auth != null && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true",
+      "$uid": {
+        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true"
+      }
+    },
+    "presence": {
+      ".read": "auth != null && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true",
+      "$uid": {
+        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true && root.child('allowed').child(auth.token.email.replace('.', ',')).val() == true"
+      }
+    }
+  }
+}

@@ -1,5 +1,7 @@
 export type Kind = "focus" | "break";
 export type Timer = { id: string; name: string; seconds: number; kind: Kind };
+export type Entry = { id: string; who: string; text: string; chat?: boolean; by?: string };
+export type Todo = { id: string; text: string; completed: boolean };
 export type Room = {
   v: 3;
   rounds: number; // finished focus sessions
@@ -18,10 +20,14 @@ export type Room = {
   focusId: string;
   autoBreak: boolean;
   autoFocus: boolean;
+  notes: string;
+  notesAt: number; // when the current notes were started
+  todos: Todo[];
+  log: Entry[];
   live: string;
   done: { at: number; name: string } | null;
 };
-export type Action = { op: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
+export type Action = { op: string; who?: string; client?: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
 
 export const LONG_BREAK_ID = "long-break";
 const timer = (id: string, name: string, min: number, kind: Kind): Timer => ({ id, name, seconds: min * 60, kind });
@@ -29,13 +35,11 @@ export const initialRoom = (): Room => ({
   v: 3, rounds: 0, longEvery: 2, longSeconds: 15 * 60, longId: "b15", pick: "focus", status: "idle", stopwatch: false, activeId: "w55", endTime: null, startTime: null, seconds: 3300,
   timers: [timer("med", "Meditation", 5, "focus"), timer("w55", "Work", 55, "focus"), timer("w90", "Work", 90, "focus"),
     timer("b5", "Break", 5, "break"), timer("b10", "Break", 10, "break"), timer("b15", "Break", 15, "break")],
-  breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, live: "", done: null,
+  breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, notes: "", notesAt: 0, todos: [], log: [], live: "", done: null,
 });
 
 export function normalizeRoom(value: Room | null): Room {
   if (!value || value.v !== 3 || !Array.isArray(value.timers)) return initialRoom();
-  // Drop fields left over from the removed chat, notes and missions.
-  const { notes, todos, log, people, ...saved } = value as Room & Record<string, unknown>;
   const legacyLongTimer = value.timers.find((item) => item.id === value.longId && item.kind === "break");
   const longSeconds =
     Number.isInteger(value.longSeconds) && value.longSeconds >= 60 && value.longSeconds <= 86400
@@ -46,7 +50,8 @@ export function normalizeRoom(value: Room | null): Room {
       ? value.longEvery
       : 2;
   // Firebase does not store null or empty values, so put them back.
-  return { ...saved, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "" };
+  const { people, ...saved } = value as Room & { people?: unknown };
+  return { ...saved, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "", notes: value.notes ?? "", notesAt: value.notesAt ?? 0, todos: value.todos ?? [], log: value.log ?? [] };
 }
 
 export const longBreakTimer = (r: Room): Timer => ({
@@ -57,6 +62,9 @@ export const longBreakTimer = (r: Room): Timer => ({
 });
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+const log = (r: Room, who: string, text: string, chat = false, by = "") => {
+  r.log = [...r.log, { id: uid(), who, text, chat, by }].slice(-80);
+};
 const active = (r: Room) =>
   r.timers.find((t) => t.id === r.activeId) ??
   (r.activeId === LONG_BREAK_ID ? longBreakTimer(r) : undefined) ??
@@ -79,7 +87,7 @@ export function settle(r: Room, now: number) {
   const t = active(r);
   const end = r.endTime;
   r.done = { at: end, name: t.name };
- 
+  log(r, "", `${t.name} finished`);
   Object.assign(r, { status: "idle", endTime: null, seconds: t.seconds });
   const auto = t.kind === "focus" ? r.autoBreak : r.autoFocus;
   if (t.kind === "focus" && t.seconds >= 600) r.rounds++;
@@ -92,29 +100,30 @@ export function settle(r: Room, now: number) {
 }
 
 export function apply(r: Room, a: Action, now: number) {
+  const who = (a.who ?? "").slice(0, 24) || "someone";
   const text = (a.text ?? "").slice(0, 500);
   const t = r.timers.find((x) => x.id === a.id) ?? (a.id === LONG_BREAK_ID ? longBreakTimer(r) : undefined);
   switch (a.op) {
-    case "start": if (t) { start(r, t, now); } break;
+    case "start": if (t) { start(r, t, now); log(r, who, `started ${t.name}`); } break;
     case "pause":
       if (r.status !== "running") break;
       r.seconds = r.stopwatch ? r.seconds + Math.floor((now - r.startTime!) / 1000) : Math.max(0, Math.ceil((r.endTime! - now) / 1000));
       Object.assign(r, { status: "paused", endTime: null, startTime: null });
-     
+      log(r, who, "paused");
       break;
     case "resume":
       if (r.status === "running") break;
       r.status = "running";
       if (r.stopwatch) r.startTime = now; else r.endTime = now + r.seconds * 1000;
-     
+      log(r, who, "resumed");
       break;
     case "reset":
       Object.assign(r, { status: "idle", pick: "focus", endTime: null, startTime: null, seconds: r.stopwatch ? 0 : active(r).seconds });
-     
+      log(r, who, "reset the timer");
       break;
     case "skip": {
       const next = r.timers.find((x) => x.id === (active(r).kind === "focus" ? r.breakId : r.focusId));
-      if (next) { start(r, next, now); }
+      if (next) { start(r, next, now); log(r, who, `skipped to ${next.name}`); }
       break;
     }
     case "stopwatch": Object.assign(r, { stopwatch: !!a.flag, status: "idle", endTime: null, startTime: null, seconds: a.flag ? 0 : active(r).seconds }); break;
@@ -148,6 +157,25 @@ export function apply(r: Room, a: Action, now: number) {
     case "newCycle": r.rounds = 0; break;
     case "autoBreak": r.autoBreak = !!a.flag; break;
     case "autoFocus": r.autoFocus = !!a.flag; break;
+    case "notes":
+      r.notes = (a.text ?? "").slice(0, 20000);
+      r.notesAt = r.notes ? r.notesAt || now : 0;
+      break;
+    case "addTodo": if (text && r.todos.length < 200) r.todos.push({ id: uid(), text, completed: false }); break;
+    case "toggleTodo": r.todos = r.todos.map((x) => (x.id === a.id ? { ...x, completed: !x.completed } : x)); break;
+    case "removeTodo": r.todos = r.todos.filter((x) => x.id !== a.id); break;
+    case "chat": if (text) log(r, who, text, true, a.client); break;
     case "live": r.live = text; break;
+    case "join": log(r, who, "joined the session"); break;
   }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+// Notes are wiped 24 hours after they were started. Returns true if the room changed.
+export function expireNotes(r: Room, now: number) {
+  if (!r.notes) return false;
+  if (!r.notesAt) r.notesAt = now; // saved before notes had a timestamp
+  else if (now - r.notesAt >= DAY) Object.assign(r, { notes: "", notesAt: 0 });
+  else return false;
+  return true;
 }
