@@ -1,238 +1,132 @@
-export type Mode = "focus" | "shortBreak" | "longBreak";
-export type TimerStatus = "running" | "paused";
-export type RoomScreen = "focusSelect" | "timer" | "breakSelect";
-
-export interface TimerPreset {
-  id: string;
-  name: string;
-  durationSeconds: number;
-}
-
-export interface RoomTask {
-  id: string;
-  text: string;
-  completed: boolean;
-}
-
-export interface ChatMessage {
-  id: string;
-  text: string;
-}
-
-export interface RoomState {
-  status: TimerStatus;
-  mode: Mode;
-  screen: RoomScreen;
+export type Kind = "focus" | "break";
+export type Timer = { id: string; name: string; seconds: number; kind: Kind };
+export type Entry = { id: string; who: string; text: string; chat?: boolean; by?: string };
+export type Todo = { id: string; text: string; completed: boolean };
+export type Room = {
+  v: 3;
+  rounds: number; // finished focus sessions
+  longEvery: number; // 0 turns long breaks off
+  longId: string;
+  pick: Kind; // which cards the idle screen offers
+  status: "idle" | "running" | "paused";
+  stopwatch: boolean; // Running Timer mode: counts up
+  activeId: string;
   endTime: number | null;
-  remainingSeconds: number;
-  activeTimerName: string;
-  activeDurationSeconds: number;
-  focusTimers: TimerPreset[];
-  breakTimers: TimerPreset[];
-  selectedFocusTimerId: string;
-  selectedBreakTimerId: string;
-  durations: Record<Mode, number>;
-  tasks: RoomTask[];
-  chatMessages: ChatMessage[];
+  startTime: number | null;
+  seconds: number; // remaining (countdown) or elapsed (stopwatch) when not running
+  timers: Timer[];
+  breakId: string;
+  focusId: string;
+  autoBreak: boolean;
+  autoFocus: boolean;
   notes: string;
-  autoStartBreaks: boolean;
-  autoStartFocus: boolean;
-  soundEnabled: boolean;
-}
-
-export const DEFAULT_ROOM_STATE: RoomState = {
-  status: "paused",
-  mode: "focus",
-  screen: "focusSelect",
-  endTime: null,
-  remainingSeconds: 55 * 60,
-  activeTimerName: "Work",
-  activeDurationSeconds: 55 * 60,
-  focusTimers: [
-    { id: "meditation", name: "Meditation", durationSeconds: 5 * 60 },
-    { id: "work-55", name: "Work", durationSeconds: 55 * 60 },
-    { id: "work-90", name: "Work", durationSeconds: 90 * 60 },
-  ],
-  breakTimers: [
-    { id: "break-5", name: "Break", durationSeconds: 5 * 60 },
-    { id: "break-10", name: "Break", durationSeconds: 10 * 60 },
-    { id: "break-15", name: "Break", durationSeconds: 15 * 60 },
-  ],
-  selectedFocusTimerId: "work-55",
-  selectedBreakTimerId: "break-15",
-  durations: {
-    focus: 55 * 60,
-    shortBreak: 5 * 60,
-    longBreak: 15 * 60,
-  },
-  tasks: [],
-  chatMessages: [],
-  notes: "",
-  autoStartBreaks: false,
-  autoStartFocus: false,
-  soundEnabled: true,
+  todos: Todo[];
+  log: Entry[];
+  people: Record<string, { name: string; seen: number }>;
+  live: string;
+  done: { at: number; name: string } | null;
 };
+export type Action = { op: string; who?: string; client?: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const timer = (id: string, name: string, min: number, kind: Kind): Timer => ({ id, name, seconds: min * 60, kind });
+export const initialRoom = (): Room => ({
+  v: 3, rounds: 0, longEvery: 2, longId: "b15", pick: "focus", status: "idle", stopwatch: false, activeId: "w55", endTime: null, startTime: null, seconds: 3300,
+  timers: [timer("med", "Meditation", 5, "focus"), timer("w55", "Work", 55, "focus"), timer("w90", "Work", 90, "focus"),
+    timer("b5", "Break", 5, "break"), timer("b10", "Break", 10, "break"), timer("b15", "Break", 15, "break")],
+  breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, notes: "", todos: [], log: [], people: {}, live: "", done: null,
+});
 
-export function isRoomState(value: unknown): value is RoomState {
-  if (!isRecord(value)) return false;
-  const durations = value.durations;
-  if (
-    !isRecord(durations) ||
-    !Array.isArray(value.focusTimers) ||
-    !Array.isArray(value.breakTimers) ||
-    !Array.isArray(value.tasks) ||
-    !Array.isArray(value.chatMessages)
-  ) return false;
-  if (
-    (value.status !== "running" && value.status !== "paused") ||
-    !["focus", "shortBreak", "longBreak"].includes(String(value.mode)) ||
-    !["focusSelect", "timer", "breakSelect"].includes(String(value.screen)) ||
-    !(value.endTime === null || (typeof value.endTime === "number" && Number.isFinite(value.endTime))) ||
-    typeof value.remainingSeconds !== "number" ||
-    !Number.isFinite(value.remainingSeconds) ||
-    !Number.isInteger(value.remainingSeconds) ||
-    value.remainingSeconds < 0 ||
-    typeof value.activeTimerName !== "string" ||
-    value.activeTimerName.length > 100 ||
-    typeof value.activeDurationSeconds !== "number" ||
-    !Number.isInteger(value.activeDurationSeconds) ||
-    value.activeDurationSeconds < 60 ||
-    value.activeDurationSeconds > 24 * 60 * 60 ||
-    typeof value.selectedFocusTimerId !== "string" ||
-    typeof value.selectedBreakTimerId !== "string" ||
-    (value.status === "running" && value.endTime === null) ||
-    (value.status === "paused" && value.endTime !== null) ||
-    typeof value.notes !== "string" ||
-    value.notes.length > 20000 ||
-    typeof value.autoStartBreaks !== "boolean" ||
-    typeof value.autoStartFocus !== "boolean" ||
-    typeof value.soundEnabled !== "boolean"
-  ) {
-    return false;
-  }
+const uid = () => Math.random().toString(36).slice(2, 10);
+const log = (r: Room, who: string, text: string, chat = false, by = "") => {
+  r.log = [...r.log, { id: uid(), who, text, chat, by }].slice(-80);
+};
+const active = (r: Room) => r.timers.find((t) => t.id === r.activeId) ?? r.timers[0];
 
-  const modes: Mode[] = ["focus", "shortBreak", "longBreak"];
-  if (
-    modes.some(
-      (mode) =>
-        typeof durations[mode] !== "number" ||
-        !Number.isInteger(durations[mode]) ||
-        durations[mode] < 60 ||
-        durations[mode] > 24 * 60 * 60,
-    )
-  ) {
-    return false;
-  }
-
-  const isTimerList = (timers: unknown[]) =>
-    timers.length > 0 &&
-    timers.length <= 100 &&
-    timers.every(
-      (timer) =>
-        isRecord(timer) &&
-        typeof timer.id === "string" &&
-        typeof timer.name === "string" &&
-        timer.name.length <= 100 &&
-        typeof timer.durationSeconds === "number" &&
-        Number.isInteger(timer.durationSeconds) &&
-        timer.durationSeconds >= 60 &&
-        timer.durationSeconds <= 24 * 60 * 60,
-    );
-
-  return isTimerList(value.focusTimers) &&
-    isTimerList(value.breakTimers) &&
-    value.focusTimers.some((timer) => isRecord(timer) && timer.id === value.selectedFocusTimerId) &&
-    value.breakTimers.some((timer) => isRecord(timer) && timer.id === value.selectedBreakTimerId) &&
-    value.tasks.length <= 1000 &&
-    value.chatMessages.length <= 100 &&
-    value.tasks.every(
-    (task) =>
-      isRecord(task) &&
-      typeof task.id === "string" &&
-      typeof task.text === "string" &&
-      task.text.length <= 500 &&
-      typeof task.completed === "boolean",
-  ) && value.chatMessages.every(
-    (message) =>
-      isRecord(message) &&
-      typeof message.id === "string" &&
-      typeof message.text === "string" &&
-      message.text.length <= 500,
-  );
+function start(r: Room, t: Timer, now: number) {
+  Object.assign(r, { activeId: t.id, pick: "focus", stopwatch: false, status: "running", seconds: t.seconds, endTime: now + t.seconds * 1000 });
+  if (t.kind === "focus") r.focusId = t.id;
 }
 
-export function normalizeRoomState(value: unknown): RoomState | null {
-  if (!isRecord(value)) return null;
-  if (isRoomState(value)) return value;
+// Sessions shorter than 10 minutes (meditation) do not count towards a long break.
+export const nextBreak = (r: Room, t: Timer) => (t.seconds >= 600 && r.longEvery && r.rounds && r.rounds % r.longEvery === 0 ? r.longId : r.breakId);
 
-  const legacyDurations = isRecord(value.durations) ? value.durations : {};
-  const durations = {
-    focus: typeof legacyDurations.focus === "number" ? legacyDurations.focus : DEFAULT_ROOM_STATE.durations.focus,
-    shortBreak:
-      typeof legacyDurations.shortBreak === "number"
-        ? legacyDurations.shortBreak
-        : DEFAULT_ROOM_STATE.durations.shortBreak,
-    longBreak:
-      typeof legacyDurations.longBreak === "number"
-        ? legacyDurations.longBreak
-        : DEFAULT_ROOM_STATE.durations.longBreak,
-  };
-  const legacyMode: Mode =
-    value.mode === "shortBreak" || value.mode === "longBreak" ? value.mode : "focus";
-  const remainingSeconds =
-    typeof value.remainingSeconds === "number" ? value.remainingSeconds : DEFAULT_ROOM_STATE.remainingSeconds;
-  const screen =
-    value.screen === "focusSelect" || value.screen === "timer" || value.screen === "breakSelect"
-      ? value.screen
-      : value.status === "running" || legacyMode !== "focus" || remainingSeconds < durations.focus
-        ? "timer"
-        : "focusSelect";
-  const focusTimers: unknown[] = Array.isArray(value.focusTimers)
-    ? value.focusTimers
-    : structuredClone(DEFAULT_ROOM_STATE.focusTimers);
-  if (
-    !Array.isArray(value.focusTimers) &&
-    !focusTimers.some((timer) => isRecord(timer) && timer.durationSeconds === durations.focus)
-  ) {
-    focusTimers.push({
-      id: `legacy-focus-${durations.focus}`,
-      name: durations.focus === 5 * 60 ? "Meditation" : "Work",
-      durationSeconds: durations.focus,
-    });
+// Moves a finished countdown on to its next step. Returns true if the room changed.
+export function settle(r: Room, now: number) {
+  if (r.status !== "running" || r.stopwatch || !r.endTime || r.endTime > now) return false;
+  const t = active(r);
+  const end = r.endTime;
+  r.done = { at: end, name: t.name };
+  log(r, "", `${t.name} finished`);
+  Object.assign(r, { status: "idle", endTime: null, seconds: t.seconds });
+  const auto = t.kind === "focus" ? r.autoBreak : r.autoFocus;
+  if (t.kind === "focus" && t.seconds >= 600) r.rounds++;
+  r.pick = t.kind === "focus" ? "break" : "focus";
+  const next = r.timers.find((x) => x.id === (t.kind === "focus" ? nextBreak(r, t) : r.focusId));
+  // Only chain if the room was checked soon after the end, not hours later.
+  if (auto && next && now - end < 60_000) start(r, next, now);
+  return true;
+}
+
+export function apply(r: Room, a: Action, now: number) {
+  const who = (a.who ?? "").slice(0, 24) || "someone";
+  const text = (a.text ?? "").slice(0, 500);
+  const t = r.timers.find((x) => x.id === a.id);
+  switch (a.op) {
+    case "start": if (t) { start(r, t, now); log(r, who, `started ${t.name}`); } break;
+    case "pause":
+      if (r.status !== "running") break;
+      r.seconds = r.stopwatch ? r.seconds + Math.floor((now - r.startTime!) / 1000) : Math.max(0, Math.ceil((r.endTime! - now) / 1000));
+      Object.assign(r, { status: "paused", endTime: null, startTime: null });
+      log(r, who, "paused");
+      break;
+    case "resume":
+      if (r.status === "running") break;
+      r.status = "running";
+      if (r.stopwatch) r.startTime = now; else r.endTime = now + r.seconds * 1000;
+      log(r, who, "resumed");
+      break;
+    case "reset":
+      Object.assign(r, { status: "idle", pick: "focus", endTime: null, startTime: null, seconds: r.stopwatch ? 0 : active(r).seconds });
+      log(r, who, "reset the timer");
+      break;
+    case "skip": {
+      const next = r.timers.find((x) => x.id === (active(r).kind === "focus" ? r.breakId : r.focusId));
+      if (next) { start(r, next, now); log(r, who, `skipped to ${next.name}`); }
+      break;
+    }
+    case "stopwatch": Object.assign(r, { stopwatch: !!a.flag, status: "idle", endTime: null, startTime: null, seconds: a.flag ? 0 : active(r).seconds }); break;
+    case "addTimer": {
+      const min = Math.round(a.value ?? 0);
+      if (min >= 1 && min <= 1440 && r.timers.length < 20) r.timers.push(timer(uid(), text || (a.kind === "break" ? "Break" : "Work"), min, a.kind === "break" ? "break" : "focus"));
+      break;
+    }
+    case "removeTimer":
+      if (t && t.id !== r.activeId && r.timers.filter((x) => x.kind === t.kind).length > 1) {
+        r.timers = r.timers.filter((x) => x !== t);
+        const other = r.timers.find((x) => x.kind === t.kind)!.id;
+        if (r.longId === t.id) r.longId = other;
+        if (r.breakId === t.id) r.breakId = other;
+        if (r.focusId === t.id) r.focusId = other;
+      }
+      break;
+    case "select": if (t) { if (t.kind === "break") r.breakId = t.id; else r.focusId = t.id; } break;
+    case "editTimer": {
+      const min = Math.round(a.value ?? 0);
+      if (t && min >= 1 && min <= 1440) Object.assign(t, { name: text.slice(0, 40) || t.name, seconds: min * 60 });
+      break;
+    }
+    case "setLong": if (t?.kind === "break") r.longId = t.id; break;
+    case "longEvery": r.longEvery = Math.min(8, Math.max(0, Math.round(a.value ?? 0))); break;
+    case "newCycle": r.rounds = 0; break;
+    case "autoBreak": r.autoBreak = !!a.flag; break;
+    case "autoFocus": r.autoFocus = !!a.flag; break;
+    case "notes": r.notes = (a.text ?? "").slice(0, 20000); break;
+    case "addTodo": if (text && r.todos.length < 200) r.todos.push({ id: uid(), text, completed: false }); break;
+    case "toggleTodo": r.todos = r.todos.map((x) => (x.id === a.id ? { ...x, completed: !x.completed } : x)); break;
+    case "removeTodo": r.todos = r.todos.filter((x) => x.id !== a.id); break;
+    case "chat": if (text) log(r, who, text, true, a.client); break;
+    case "live": r.live = text; break;
+    case "join": log(r, who, "joined the session"); break;
   }
-  const selectedFocus =
-    typeof value.selectedFocusTimerId === "string"
-      ? value.selectedFocusTimerId
-      : focusTimers.find((timer) => isRecord(timer) && timer.durationSeconds === durations.focus);
-  const selectedFocusTimerId =
-    typeof selectedFocus === "string"
-      ? selectedFocus
-      : isRecord(selectedFocus) && typeof selectedFocus.id === "string"
-        ? selectedFocus.id
-        : "work-55";
-
-  const normalized: unknown = {
-    ...DEFAULT_ROOM_STATE,
-    ...value,
-    screen,
-    durations,
-    activeTimerName:
-      typeof value.activeTimerName === "string"
-        ? value.activeTimerName
-        : legacyMode === "focus"
-          ? durations.focus === 5 * 60 ? "Meditation" : "Work"
-          : "Break",
-    activeDurationSeconds:
-      typeof value.activeDurationSeconds === "number" ? value.activeDurationSeconds : durations[legacyMode],
-    focusTimers,
-    breakTimers: Array.isArray(value.breakTimers) ? value.breakTimers : structuredClone(DEFAULT_ROOM_STATE.breakTimers),
-    selectedFocusTimerId,
-    selectedBreakTimerId:
-      typeof value.selectedBreakTimerId === "string" ? value.selectedBreakTimerId : "break-15",
-  };
-
-  return isRoomState(normalized) ? normalized : null;
+  if (a.client) r.people[a.client.slice(0, 40)] = { name: who, seen: now };
 }

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "BetterPomo — Shared focus room",
+  title: "Knightshift",
   description: "A simple, real-time collaborative Pomodoro room.",
 };
 

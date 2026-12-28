@@ -1,92 +1,85 @@
+import { createHash } from "crypto";
 import { Redis } from "@upstash/redis";
 import { NextResponse } from "next/server";
-import { DEFAULT_ROOM_STATE, isRoomState, normalizeRoomState, type RoomState } from "@/lib/room";
+import { apply, initialRoom, settle, type Action, type Room } from "@/lib/room";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ROOM_KEY = "room:state";
+type Profile = { name: string; pic: string };
+const g = globalThis as typeof globalThis & { room?: Room; profiles?: Record<string, Profile> };
 
-type RoomGlobal = typeof globalThis & { __betterPomoDevRoom?: RoomState };
-const roomGlobal = globalThis as RoomGlobal;
+// Also matches prefixed names such as KNIGHTSHIFT_KV_REST_API_URL.
+const env = (name: string) => process.env[name] ?? Object.entries(process.env).find(([key]) => key.endsWith(`_${name}`))?.[1];
 
-function getRedis() {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL ??
-    process.env.KNIGHTSHIFT_KV_REST_API_URL ??
-    process.env.KV_REST_API_URL;
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN ??
-    process.env.KNIGHTSHIFT_KV_REST_API_TOKEN ??
-    process.env.KV_REST_API_TOKEN;
-  if (!url || !token) {
-    if (process.env.NODE_ENV === "development") return null;
-    throw new Error(
-      "Upstash Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or connect the Vercel Upstash integration.",
-    );
-  }
-  return new Redis({ url, token });
+function db() {
+  const url = env("UPSTASH_REDIS_REST_URL") ?? env("KV_REST_API_URL");
+  const token = env("UPSTASH_REDIS_REST_TOKEN") ?? env("KV_REST_API_TOKEN");
+  if (url && token) return new Redis({ url, token });
+  if (process.env.NODE_ENV === "development") return null;
+  throw new Error("Upstash Redis is not connected. Add it in Vercel, then redeploy.");
 }
 
-export async function GET() {
+// The account is the IP address, stored only as a hash.
+const ipKey = (req: Request) =>
+  createHash("sha256").update(req.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? "local").digest("hex").slice(0, 16);
+
+const reply = (room: Room, profiles: Record<string, Profile> | null, you: string) =>
+  NextResponse.json({ room, profiles: profiles ?? {}, you, now: Date.now() }, { headers: { "Cache-Control": "no-store" } });
+
+async function handle(req: Request, action?: Action & { pic?: string }) {
   try {
-    const redis = getRedis();
-    if (!redis) {
-      roomGlobal.__betterPomoDevRoom =
-        normalizeRoomState(roomGlobal.__betterPomoDevRoom) ?? structuredClone(DEFAULT_ROOM_STATE);
-      return NextResponse.json(roomGlobal.__betterPomoDevRoom, { headers: { "Cache-Control": "no-store" } });
+    const redis = db();
+    const you = ipKey(req);
+    g.profiles ??= {};
+
+    // Fast path for polling: one round trip and no lock unless something has to change.
+    if (!action) {
+      const [stored, profiles] = redis
+        ? await redis.pipeline().get("room:state").hgetall("room:profiles").exec<[Room | null, Record<string, Profile> | null]>()
+        : [g.room, g.profiles];
+      if (stored?.v === 3 && !settle(structuredClone(stored), Date.now())) return reply(stored, profiles ?? null, you);
     }
 
-    const existing = await redis.get<unknown>(ROOM_KEY);
-    if (existing !== null) {
-      const room = normalizeRoomState(existing);
-      if (!room) {
-        return NextResponse.json({ error: "Stored room state is invalid." }, { status: 500 });
+    let locked = false;
+    for (let i = 0; redis && !locked && i < 40; i++) {
+      locked = !!(await redis.set("room:lock", 1, { nx: true, px: 3000 }));
+      if (!locked) await new Promise((done) => setTimeout(done, 50));
+    }
+    if (redis && !locked) throw new Error("Room is busy, try again.");
+    try {
+      const stored = redis ? await redis.get<Room>("room:state") : g.room;
+      const room = stored?.v === 3 ? stored : initialRoom();
+      const now = Date.now();
+      settle(room, now);
+      if (action) {
+        action.client = you;
+        if (action.op === "profile") {
+          const name = (action.text ?? "").trim().slice(0, 24);
+          const pic = typeof action.pic === "string" && action.pic.startsWith("data:image/jpeg;base64,") && action.pic.length < 30000 ? action.pic : "";
+          if (name) {
+            if (redis) await redis.hset("room:profiles", { [you]: { name, pic } });
+            else g.profiles[you] = { name, pic };
+            action.who = name;
+          }
+        }
+        apply(room, action, now);
       }
-      if (!isRoomState(existing)) await redis.set(ROOM_KEY, room);
-      return NextResponse.json(room, { headers: { "Cache-Control": "no-store" } });
+      if (redis) await redis.set("room:state", room); else g.room = room;
+      return reply(room, redis ? await redis.hgetall<Record<string, Profile>>("room:profiles") : g.profiles, you);
+    } finally {
+      if (redis) await redis.del("room:lock");
     }
-
-    await redis.set(ROOM_KEY, DEFAULT_ROOM_STATE, { nx: true });
-    const initialized = await redis.get<unknown>(ROOM_KEY);
-    if (!isRoomState(initialized)) {
-      return NextResponse.json({ error: "Could not initialize room state." }, { status: 500 });
-    }
-    return NextResponse.json(initialized, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) {
-    console.error("GET /api/timer failed:", error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Could not load the shared timer." },
-      { status: 503 },
-    );
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Server error" }, { status: 503 });
   }
 }
+export const GET = (req: Request) => handle(req);
 
-export async function POST(request: Request) {
-  let state: unknown;
-  try {
-    state = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
-  }
-  if (!isRoomState(state)) {
-    return NextResponse.json({ error: "Request body is not a valid room state." }, { status: 400 });
-  }
-
-  try {
-    const redis = getRedis();
-    if (!redis) {
-      roomGlobal.__betterPomoDevRoom = structuredClone(state);
-      return NextResponse.json(state, { headers: { "Cache-Control": "no-store" } });
-    }
-
-    await redis.set<RoomState>(ROOM_KEY, state);
-    return NextResponse.json(state, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) {
-    console.error("POST /api/timer failed:", error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Could not save the shared timer." },
-      { status: 503 },
-    );
-  }
+export async function POST(req: Request) {
+  const action = (await req.json().catch(() => null)) as Action | null;
+  if (!action || typeof action.op !== "string" || [action.who, action.text, action.client].some((v) => v != null && typeof v !== "string"))
+    return NextResponse.json({ error: "Invalid action" }, { status: 400 });
+  return handle(req, action);
 }
