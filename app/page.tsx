@@ -91,7 +91,7 @@ function LongBreakSettings({
       }}
     >
       <label>
-        <span>Every (0 turns off)</span>
+        <span>Every focus sessions <small>0 disables</small></span>
         <input
           aria-label="Long break interval in focus sessions"
           type="number"
@@ -103,7 +103,7 @@ function LongBreakSettings({
         />
       </label>
       <label>
-        <span>Length (minutes)</span>
+        <span>Duration <small>minutes</small></span>
         <input
           aria-label="Long break duration in minutes"
           type="number"
@@ -114,7 +114,7 @@ function LongBreakSettings({
           onChange={(event) => setMinutesDraft(event.target.value)}
         />
       </label>
-      <button className="solid" type="submit" disabled={!valid}>Save long break</button>
+      <button className="solid long-break-save" type="submit" disabled={!valid}>Save settings</button>
     </form>
   );
 }
@@ -143,12 +143,12 @@ export default function Home() {
   const gains = useRef<GainNode[]>([]);
   const me = useRef({ who: "", client: "" });
   me.current = { who: name, client };
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
   const pending = useRef(0), version = useRef(0);
 
   // Clicks show at once, then the server's answer confirms them.
   const sync = useCallback((action?: Omit<Action, "who" | "client"> & { pic?: string }) => {
-    const request = async () => {
+    const request = async (): Promise<boolean> => {
       const seen = version.current;
       try {
         const res = await fetch("/api/timer", action ? { method: "POST", body: JSON.stringify({ ...action, ...(action.op === "profile" ? {} : me.current) }) } : { cache: "no-store" });
@@ -157,16 +157,18 @@ export default function Home() {
         setError("");
         if (action) pending.current--;
         // Drop replies that are older than a click still being saved.
-        if (pending.current || (!action && seen !== version.current)) return;
+        if (pending.current || (!action && seen !== version.current)) return true;
         offset.current = data.now - Date.now();
         setRoom(data.room);
         setProfiles(data.profiles);
         setClient(data.you);
         setNow(data.now);
         setReady(true);
+        return true;
       } catch (e) {
         if (action) pending.current--;
         setError(e instanceof Error ? e.message : "Cannot reach the room");
+        return false;
       }
     };
     if (!action) return request();
@@ -211,7 +213,7 @@ export default function Home() {
     return () => clearInterval(beat);
   }, [sync]);
 
-  const active = room.timers.find((t) => t.id === room.activeId) ?? room.timers[0];
+  const active = room.activeId === LONG_BREAK_ID ? longBreakTimer(room) : room.timers.find((t) => t.id === room.activeId) ?? room.timers[0];
   const running = room.status === "running";
   const left = room.stopwatch
     ? room.seconds + (running ? Math.max(0, Math.floor((now - room.startTime!) / 1000)) : 0)
@@ -226,7 +228,8 @@ export default function Home() {
       setSignal(label);
       rangAt.current = Date.now();
       tone("finish");
-      if ("Notification" in window && Notification.permission === "granted") new Notification("The Bat-Signal is up", { body: `${label} finished` });
+      // Android Chrome throws on this constructor, which would crash the page.
+      try { if ("Notification" in window && Notification.permission === "granted") new Notification("The Bat-Signal is up", { body: `${label} finished` }); } catch {}
       void sync();
     }
     document.title = signal ? "00:00 - Done!" : running ? `${clock(left)} - ${room.stopwatch ? "Patrol" : active.name}` : "Knightshift";
@@ -357,7 +360,7 @@ export default function Home() {
             <h2>Case notes</h2>
             {/* Saved when you click away, so typing is never overwritten by a sync */}
             <textarea placeholder="Write notes for this session" value={notes ?? room.notes} onChange={(e) => setNotes(e.target.value)}
-              onBlur={async () => { if (notes !== null) { await sync({ op: "notes", text: notes }); setNotes(null); } }} />
+              onBlur={async () => { if (notes !== null) { if (await sync({ op: "notes", text: notes })) setNotes(null); } }} />
             <h2>Missions</h2>
             <form onSubmit={submit((f) => void sync({ op: "addTodo", text: str(f, "t") }))}><input name="t" placeholder="Add an item" /><button>+</button></form>
             {room.todos.map((t) => <p key={t.id} className="row"><label><input type="checkbox" checked={t.completed} onChange={() => void sync({ op: "toggleTodo", id: t.id })} /> <span className={t.completed ? "struck" : ""}>{t.text}</span></label><button aria-label="Delete" onClick={() => void sync({ op: "removeTodo", id: t.id })}>×</button></p>)}
