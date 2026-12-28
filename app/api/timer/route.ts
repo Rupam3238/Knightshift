@@ -11,11 +11,19 @@ type RoomGlobal = typeof globalThis & { __betterPomoDevRoom?: RoomState };
 const roomGlobal = globalThis as RoomGlobal;
 
 function getRedis() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL ??
+    process.env.KNIGHTSHIFT_KV_REST_API_URL ??
+    process.env.KV_REST_API_URL;
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN ??
+    process.env.KNIGHTSHIFT_KV_REST_API_TOKEN ??
+    process.env.KV_REST_API_TOKEN;
   if (!url || !token) {
     if (process.env.NODE_ENV === "development") return null;
-    throw new Error("Upstash Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN.");
+    throw new Error(
+      "Upstash Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or connect the Vercel Upstash integration.",
+    );
   }
   return new Redis({ url, token });
 }

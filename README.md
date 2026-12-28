@@ -21,7 +21,7 @@ Without Redis credentials, local development uses shared in-memory state, so mul
 
 1. Push this project to a Git provider and import it in Vercel.
 2. In the Vercel project, open **Storage** (or **Integrations / Marketplace**) and create or connect an **Upstash Redis** database.
-3. Confirm that `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are added to the Vercel project environment variables. If they were not auto-added, copy the REST URL and token from the Upstash database into those exact variable names.
+3. In the integration dialog, select this Vercel project and the environments to connect, then click **Connect**. The app accepts either `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` or Vercel integration variables `KV_REST_API_URL` / `KV_REST_API_TOKEN`. If the connection name adds a prefix—as in `KNIGHTSHIFT_KV_REST_API_URL` and `KNIGHTSHIFT_KV_REST_API_TOKEN`—those are supported too. The read-only token is not used because the timer needs to save changes.
 4. Redeploy after connecting the database.
 
 The app stores the complete room—including the selected timer screen and editable focus/break timer presets—as one JSON value at `room:state`. The API initializes defaults on the first `GET /api/timer`, migrates the previous room-state shape when encountered, and validates/replaces state through `POST /api/timer`.
