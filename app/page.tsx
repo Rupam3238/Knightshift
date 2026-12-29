@@ -13,7 +13,7 @@ const videoId = (url: string) => url.match(/(?:v=|youtu\.be\/|live\/|shorts\/|em
 const Video = ({ url }: { url: string }) =>
   videoId(url) ? <iframe className="video" src={`https://www.youtube-nocookie.com/embed/${videoId(url)}`} allow="autoplay; encrypted-media; fullscreen" title="Video" /> : null;
 const Bat = () => (
-  <svg viewBox="0 0 100 50" className="bat" aria-hidden><path d="M50 14l4-9 2 9c6 3 12 1 14-9 8 5 22 8 29 20-9-2-15 1-16 8-7-5-14-3-17 4-8-2-13 3-16 11-3-8-8-13-16-11-3-7-10-9-17-4-1-7-7-10-16-8C8 13 22 10 30 5c2 10 8 12 14 9l2-9z" /></svg>
+  <svg viewBox="0 0 100 50" className="bat" aria-hidden><path d="M46 5L48 13H52L54 5L57 15C63 18 69 16 71 6C79 11 92 14 98 26C89 24 83 27 82 33C75 28 68 30 65 37C60 35 53 39 50 46C47 39 40 35 35 37C32 30 25 28 18 33C17 27 11 24 2 26C8 14 21 11 29 6C31 16 37 18 43 15Z" /></svg>
 );
 
 let audio: AudioContext | undefined;
@@ -238,6 +238,11 @@ export default function Home() {
     const at = local ? room.endTime! : room.done?.at ?? 0;
     if (ready && at && at !== rang.current && now - at < 90000) {
       rang.current = at;
+      // Remembered on this device, so a reload does not announce the same finish again.
+      try {
+        if (at <= Number(localStorage.getItem("announced"))) return;
+        localStorage.setItem("announced", String(at));
+      } catch {}
       const label = local ? active.name : room.done!.name;
       setSignal(label);
       rangAt.current = Date.now();
@@ -315,6 +320,7 @@ export default function Home() {
     }
   };
   const handleSignOut = async () => {
+    if (!window.confirm("Sign out of Knightshift?")) return;
     try {
       const { auth, db } = getFirebaseServices();
       // Leave the participant list while this account is still allowed to write.
@@ -353,9 +359,6 @@ export default function Home() {
         <Bat /><b className="brand">Knightshift</b><span className="title">Gotham Training Session</span>
         <div className="actions">
           {user && <>
-            <button className="share-button" aria-label="Share room" onClick={() => void navigator.clipboard.writeText(location.href)} title="Copy link">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4M8.7 13.3l6.6 4.4" /></svg><span>Share</span>
-            </button>
             <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name}</span></button>
             <button className="sign-out" onClick={() => void handleSignOut()}>Sign out</button>
             <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>

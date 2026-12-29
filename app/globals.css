@@ -16,7 +16,6 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .actions button:hover { color: #fff; }
   .actions svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .fullscreen-button { width: 36px; }
-  .share-button { white-space: nowrap; }
   .banner { @apply fixed bottom-3 left-3 z-20 m-0 rounded-lg bg-red-950 px-4 py-2; }
   .stage { @apply overflow-y-auto px-4 py-8 mx-auto w-full max-w-md; }
   aside { @apply flex min-h-0 flex-col; border-left: 1px solid var(--line); }
@@ -55,7 +54,7 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .auth-screen { @apply col-span-full flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center; }
   .auth-screen h1 { @apply m-0 text-2xl font-medium; }
   .auth-screen p { @apply m-0; color: var(--muted); }
-  .signal div:has(.bat) { @apply grid h-64 w-64 place-items-center rounded-full; background: var(--bat); box-shadow: 0 0 120px var(--bat); }
+  .signal div:has(.bat) { @apply flex h-64 w-64 items-center justify-center rounded-full; background: var(--bat); box-shadow: 0 0 120px var(--bat); }
   .signal .bat { width: 210px; fill: #000; }
   .signal form button { @apply rounded-xl px-4; background: var(--bat); color: #fff; }
 }
@@ -145,7 +144,7 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .title { grid-area: title; overflow: hidden; color: #b8b8c0; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .actions { grid-area: actions; margin-left: 0; gap: 3px; }
   .actions button { min-width: 34px; min-height: 34px; padding: 4px; }
-  .actions .share-button span, .actions .user-name { display: none; }
+  .actions .user-name { display: none; }
   .actions .sign-out { min-width: auto; padding: 4px 6px; font-size: 11px; }
   .actions .who { width: 34px; }
   .actions .face { width: 25px; height: 25px; }
