@@ -1,3 +1,5 @@
+import { defaultAuto, type Auto, type Call } from "./auto.ts";
+
 export type Kind = "focus" | "break";
 export type Timer = { id: string; name: string; seconds: number; kind: Kind };
 export type Entry = { id: string; who: string; text: string; chat?: boolean; by?: string };
@@ -21,13 +23,17 @@ export type Room = {
   autoBreak: boolean;
   autoFocus: boolean;
   notes: string;
+  auto: Auto;
+  call: Call | null; // a work block waiting for, or started by, "We are ready"
+  autoTimer: Timer | null;
+  notice: { at: number; text: string } | null;
   notesAt: number; // when the current notes were started
   todos: Todo[];
   log: Entry[];
   live: string;
   done: { at: number; name: string } | null;
 };
-export type Action = { op: string; who?: string; client?: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
+export type Action = { auto?: Auto; present?: string[]; op: string; who?: string; client?: string; id?: string; text?: string; value?: number; flag?: boolean; kind?: Kind };
 
 export const LONG_BREAK_ID = "long-break";
 const timer = (id: string, name: string, min: number, kind: Kind): Timer => ({ id, name, seconds: min * 60, kind });
@@ -35,7 +41,7 @@ export const initialRoom = (): Room => ({
   v: 3, rounds: 0, longEvery: 2, longSeconds: 15 * 60, longId: "b15", pick: "focus", status: "idle", stopwatch: false, activeId: "w55", endTime: null, startTime: null, seconds: 3300,
   timers: [timer("med", "Meditation", 5, "focus"), timer("w55", "Work", 55, "focus"), timer("w90", "Work", 90, "focus"),
     timer("b5", "Break", 5, "break"), timer("b10", "Break", 10, "break"), timer("b15", "Break", 15, "break")],
-  breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, notes: "", notesAt: 0, todos: [], log: [], live: "", done: null,
+  breakId: "b5", focusId: "w55", autoBreak: true, autoFocus: false, auto: defaultAuto, call: null, autoTimer: null, notice: null, notes: "", notesAt: 0, todos: [], log: [], live: "", done: null,
 });
 
 export function normalizeRoom(value: Room | null): Room {
@@ -51,7 +57,7 @@ export function normalizeRoom(value: Room | null): Room {
       : 2;
   // Firebase does not store null or empty values, so put them back.
   const { people, ...saved } = value as Room & { people?: unknown };
-  return { ...saved, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "", notes: value.notes ?? "", notesAt: value.notesAt ?? 0, todos: value.todos ?? [], log: value.log ?? [] };
+  return { ...saved, auto: { ...defaultAuto, ...value.auto, blocks: value.auto?.blocks ?? (value.auto ? [] : defaultAuto.blocks) }, call: value.call ?? null, autoTimer: value.autoTimer ?? null, notice: value.notice ?? null, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "", notes: value.notes ?? "", notesAt: value.notesAt ?? 0, todos: value.todos ?? [], log: value.log ?? [] };
 }
 
 export const longBreakTimer = (r: Room): Timer => ({
@@ -65,7 +71,8 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const log = (r: Room, who: string, text: string, chat = false, by = "") => {
   r.log = [...r.log, { id: uid(), who, text, chat, by }].slice(-80);
 };
-const active = (r: Room) =>
+export const activeTimer = (r: Room): Timer =>
+  (r.activeId === "auto" ? r.autoTimer ?? undefined : undefined) ??
   r.timers.find((t) => t.id === r.activeId) ??
   (r.activeId === LONG_BREAK_ID ? longBreakTimer(r) : undefined) ??
   r.timers[0];
@@ -82,9 +89,32 @@ export const nextBreak = (r: Room, t: Timer) =>
     : r.breakId;
 
 // Moves a finished countdown on to its next step. Returns true if the room changed.
+// Automatic blocks end at a fixed clock time, so starting late means a shorter block.
+export function runAuto(r: Room, name: string, kind: "focus" | "break", end: number, now: number) {
+  r.autoTimer = { id: "auto", name, kind, seconds: Math.ceil((end - now) / 1000) };
+  Object.assign(r, { activeId: "auto", status: "running", stopwatch: false, seconds: Math.ceil((end - now) / 1000), endTime: end, startTime: null });
+}
+
+function startCall(r: Room, now: number) {
+  if (!r.call || r.call.started || now >= r.call.end) return false;
+  r.call.started = true;
+  runAuto(r, "Work", "focus", r.call.end, now);
+  return true;
+}
+
 export function settle(r: Room, now: number) {
+  // Start anyway three minutes after the call.
+  if (r.call && !r.call.started && now >= r.call.at + 180000 && startCall(r, now)) return true;
+  if (r.status === "running" && r.activeId === "auto" && r.endTime) {
+    // Pausing can't push a work block past its fixed end.
+    const stop = r.autoTimer?.kind === "focus" && r.call ? Math.min(r.endTime, r.call.end) : r.endTime;
+    if (now >= stop) {
+      Object.assign(r, { status: "idle", done: { at: stop, name: r.autoTimer?.name ?? "Block" }, endTime: null, seconds: 0 });
+      return true;
+    }
+  }
   if (r.status !== "running" || r.stopwatch || !r.endTime || r.endTime > now) return false;
-  const t = active(r);
+  const t = activeTimer(r);
   const end = r.endTime;
   r.done = { at: end, name: t.name };
   log(r, "", `${t.name} finished`);
@@ -118,15 +148,15 @@ export function apply(r: Room, a: Action, now: number) {
       log(r, who, "resumed");
       break;
     case "reset":
-      Object.assign(r, { status: "idle", pick: "focus", endTime: null, startTime: null, seconds: r.stopwatch ? 0 : active(r).seconds });
+      Object.assign(r, { status: "idle", pick: "focus", endTime: null, startTime: null, seconds: r.stopwatch ? 0 : activeTimer(r).seconds });
       log(r, who, "reset the timer");
       break;
     case "skip": {
-      const next = r.timers.find((x) => x.id === (active(r).kind === "focus" ? r.breakId : r.focusId));
+      const next = r.timers.find((x) => x.id === (activeTimer(r).kind === "focus" ? r.breakId : r.focusId));
       if (next) { start(r, next, now); log(r, who, `skipped to ${next.name}`); }
       break;
     }
-    case "stopwatch": Object.assign(r, { stopwatch: !!a.flag, status: "idle", endTime: null, startTime: null, seconds: a.flag ? 0 : active(r).seconds }); break;
+    case "stopwatch": Object.assign(r, { stopwatch: !!a.flag, status: "idle", endTime: null, startTime: null, seconds: a.flag ? 0 : activeTimer(r).seconds }); break;
     case "addTimer": {
       const min = Math.round(a.value ?? 0);
       if (min >= 1 && min <= 1440 && r.timers.length < 20) r.timers.push(timer(uid(), text || (a.kind === "break" ? "Break" : "Work"), min, a.kind === "break" ? "break" : "focus"));
@@ -157,6 +187,19 @@ export function apply(r: Room, a: Action, now: number) {
     case "newCycle": r.rounds = 0; break;
     case "autoBreak": r.autoBreak = !!a.flag; break;
     case "autoFocus": r.autoFocus = !!a.flag; break;
+    case "ready":
+      if (r.call && a.client && now < r.call.end) {
+        const ready: Record<string, boolean> = { ...r.call.ready, [a.client]: true };
+        r.call.ready = ready;
+        if ((a.present ?? []).every((id) => ready[id])) startCall(r, now);
+      }
+      break;
+    case "auto":
+      if (a.auto) {
+        r.auto = { ...a.auto, rev: now };
+        if (!r.auto.on || r.auto.skip) r.call = null;
+      }
+      break;
     case "notes":
       r.notes = (a.text ?? "").slice(0, 20000);
       r.notesAt = r.notes ? r.notesAt || now : 0;

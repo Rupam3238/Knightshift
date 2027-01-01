@@ -6,3 +6,10 @@ self.addEventListener("notificationclick", (event) => {
     ),
   );
 });
+
+self.addEventListener("push", (event) => {
+  const { body } = event.data.json();
+  event.waitUntil(
+    self.registration.showNotification("The Bat-Signal is up", { body, icon: "/icon.png", tag: "timer", renotify: true }),
+  );
+});

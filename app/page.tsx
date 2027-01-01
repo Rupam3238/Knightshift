@@ -3,7 +3,9 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import { onDisconnect, onValue, ref, runTransaction, set } from "firebase/database";
 import { getFirebaseServices } from "@/lib/firebase";
-import { apply, expireNotes, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
+import { AutoCall, AutoPanel } from "./auto";
+import { deviceKey, subscribe } from "@/lib/push-client";
+import { activeTimer, apply, expireNotes, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
 
 const clock = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -124,7 +126,7 @@ function LongBreakSettings({
 
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
-  const [tab, setTab] = useState<"chat" | "notes" | "config">("chat");
+  const [tab, setTab] = useState<"chat" | "notes" | "config" | "auto">("chat");
   const [now, setNow] = useState(0);
   const [profiles, setProfiles] = useState<Record<string, { name: string; pic: string }>>({});
   const [client, setClient] = useState("");
@@ -142,6 +144,7 @@ export default function Home() {
   const [awake, setAwake] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [alerts, setAlerts] = useState(false);
+  const pushed = useRef(false); // true when the server sends this device its notifications
   const [myVideo, setMyVideo] = useState("");
   const [notes, setNotes] = useState<string | null>(null);
   const offset = useRef(0), rang = useRef(0), rangAt = useRef(0), settling = useRef(false);
@@ -227,7 +230,30 @@ export default function Home() {
     return () => { clearInterval(tick); window.removeEventListener("pointerdown", unlock); };
   }, []);
 
-  const active = room.activeId === LONG_BREAK_ID ? longBreakTimer(room) : room.timers.find((t) => t.id === room.activeId) ?? room.timers[0];
+  // Register this device for push once signed in and allowed.
+  useEffect(() => {
+    pushed.current = false;
+    if (!user || !ready || !alerts) return;
+    void subscribe().then(async (subscription) => {
+      if (!subscription) return;
+      await set(ref(getFirebaseServices().db, `push/${user.uid}/${deviceKey(subscription.endpoint)}`), subscription.toJSON());
+      pushed.current = true;
+    }).catch((e) => console.error("Push setup failed", e));
+  }, [user, ready, alerts]);
+
+  // Ask the server to announce the end of this countdown.
+  useEffect(() => {
+    if (!user || !ready || room.status !== "running" || room.activeId === "auto" || room.stopwatch || !room.endTime || room.endTime <= Date.now() + offset.current) return;
+    // A short wait lets the database receive the new timer first.
+    const wait = setTimeout(() => {
+      void user.getIdToken()
+        .then((token) => fetch("/api/push/schedule", { method: "POST", headers: { authorization: `Bearer ${token}` }, keepalive: true }))
+        .catch((e) => console.error("Push scheduling failed", e));
+    }, 800);
+    return () => clearTimeout(wait);
+  }, [user, ready, room.status, room.activeId, room.stopwatch, room.endTime]);
+
+  const active = activeTimer(room);
   const running = room.status === "running";
   const left = room.stopwatch
     ? room.seconds + (running ? Math.max(0, Math.floor((now - room.startTime!) / 1000)) : 0)
@@ -248,7 +274,7 @@ export default function Home() {
       rangAt.current = Date.now();
       tone("finish");
       // Android only allows notifications through a service worker.
-      if ("Notification" in window && Notification.permission === "granted")
+      if (!pushed.current && "Notification" in window && Notification.permission === "granted")
         navigator.serviceWorker?.ready
           .then((reg) => reg.showNotification("The Bat-Signal is up", { body: `${label} finished`, icon: "/icon.png", tag: "timer" }))
           .catch(() => {});
@@ -260,7 +286,8 @@ export default function Home() {
   useEffect(() => {
     const finished = running && !room.stopwatch && left === 0;
     const stale = !!room.notes && now - room.notesAt >= 86400000;
-    if (!ready || settling.current || !(finished || stale)) return;
+    const overdue = !!room.call && !room.call.started && now >= room.call.at + 180000 && now < room.call.end;
+    if (!ready || settling.current || !(finished || stale || overdue)) return;
     settling.current = true;
     const { db } = getFirebaseServices();
     void runTransaction(ref(db, "room"), (stored: Room | null) => {
@@ -268,7 +295,7 @@ export default function Home() {
       const changed = [settle(next, time), expireNotes(next, time)].some(Boolean);
       return changed ? next : undefined;
     }).catch(fail).finally(() => { settling.current = false; });
-  }, [ready, running, room.stopwatch, room.notes, room.notesAt, left, now, fail]);
+  }, [ready, running, room.call, room.stopwatch, room.notes, room.notesAt, left, now, fail]);
 
   // Play, pause and session-change sounds, heard on both devices.
   const before = useRef<{ status: string; id: string } | null>(null);
@@ -325,6 +352,9 @@ export default function Home() {
       const { auth, db } = getFirebaseServices();
       // Leave the participant list while this account is still allowed to write.
       if (auth.currentUser) await set(ref(db, `presence/${auth.currentUser.uid}`), null).catch(() => {});
+      // Stop notifying this device.
+      const device = await subscribe().catch(() => null);
+      if (auth.currentUser && device) await set(ref(db, `push/${auth.currentUser.uid}/${deviceKey(device.endpoint)}`), null).catch(() => {});
       await signOut(auth);
       setError("");
     } catch (error) {
@@ -426,7 +456,7 @@ export default function Home() {
       </section>
 
       <aside>
-        <nav>{(["chat", "notes", "config"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
+        <nav>{(["chat", "notes", "config", "auto"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
         {tab === "chat" && (
           <div className="panel">
             <div className="feed">{[...room.log].reverse().map((e) => e.chat ? <p key={e.id} className="msg"><Face p={profiles[e.by ?? ""]} /><span><b>{profiles[e.by ?? ""]?.name ?? e.who}</b> {e.text}</span></p> : <p key={e.id} className="event">{e.who && <b>@{e.who}</b>} {e.text}</p>)}</div>
@@ -452,6 +482,7 @@ export default function Home() {
           </div>
         )}
         
+        {tab === "auto" && user && <AutoPanel auto={room.auto} user={user} save={(auto) => sync({ op: "auto", auto })} />}
         {tab === "config" && (
           <div className="panel config">
             <div className="segment">{["Pomodoro", "Running Timer"].map((m, i) => <button key={m} aria-pressed={room.stopwatch === !!i} onClick={() => void sync({ op: "stopwatch", flag: !!i })}>{m}</button>)}</div>
@@ -500,6 +531,7 @@ export default function Home() {
         )}
       </aside>
 
+      {user && ready && <AutoCall room={room} uid={user.uid} now={now} onReady={() => void sync({ op: "ready", present: Object.keys(here) })} />}
       {signal && <button className="signal" onClick={() => setSignal("")}><div><Bat /></div><p>{signal} finished. Tap to dismiss.</p></button>}
       {naming && (
         <div className="signal">
