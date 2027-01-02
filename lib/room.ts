@@ -57,7 +57,7 @@ export function normalizeRoom(value: Room | null): Room {
       : 2;
   // Firebase does not store null or empty values, so put them back.
   const { people, ...saved } = value as Room & { people?: unknown };
-  return { ...saved, auto: { ...defaultAuto, ...value.auto, blocks: value.auto?.blocks ?? (value.auto ? [] : defaultAuto.blocks) }, call: value.call ?? null, autoTimer: value.autoTimer ?? null, notice: value.notice ?? null, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "", notes: value.notes ?? "", notesAt: value.notesAt ?? 0, todos: value.todos ?? [], log: value.log ?? [] };
+  return { ...saved, auto: { ...defaultAuto, ...value.auto, messages: { ...defaultAuto.messages, ...value.auto?.messages }, blocks: value.auto?.blocks ?? (value.auto ? [] : defaultAuto.blocks) }, call: value.call ?? null, autoTimer: value.autoTimer ?? null, notice: value.notice ?? null, longSeconds, longEvery, endTime: value.endTime ?? null, startTime: value.startTime ?? null, done: value.done ?? null, live: value.live ?? "", notes: value.notes ?? "", notesAt: value.notesAt ?? 0, todos: value.todos ?? [], log: value.log ?? [] };
 }
 
 export const longBreakTimer = (r: Room): Timer => ({
@@ -104,7 +104,7 @@ function startCall(r: Room, now: number) {
 
 export function settle(r: Room, now: number) {
   // Start anyway three minutes after the call.
-  if (r.call && !r.call.started && now >= r.call.at + 180000 && startCall(r, now)) return true;
+  if (r.call && !r.call.started && !r.call.optional && now >= r.call.at + 180000 && startCall(r, now)) return true;
   if (r.status === "running" && r.activeId === "auto" && r.endTime) {
     // Pausing can't push a work block past its fixed end.
     const stop = r.autoTimer?.kind === "focus" && r.call ? Math.min(r.endTime, r.call.end) : r.endTime;
@@ -191,7 +191,7 @@ export function apply(r: Room, a: Action, now: number) {
       if (r.call && a.client && now < r.call.end) {
         const ready: Record<string, boolean> = { ...r.call.ready, [a.client]: true };
         r.call.ready = ready;
-        if ((a.present ?? []).every((id) => ready[id])) startCall(r, now);
+        if (r.call.optional || (a.present ?? []).every((id) => ready[id])) startCall(r, now);
       }
       break;
     case "auto":

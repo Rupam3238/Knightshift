@@ -6,7 +6,7 @@
 :root { color-scheme: dark; --bg: #131315; --line: #2c2c30; --muted: #85858d; --bat: #3b82f6; }
 body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakarta Sans", system-ui, sans-serif; }
 @layer components {
-  .shell { @apply grid min-h-screen md:h-screen md:grid-cols-[minmax(0,1fr)_320px]; grid-template-rows: auto minmax(0, 1fr); }
+  .shell { @apply grid min-h-screen md:h-screen md:grid-cols-[minmax(0,1fr)_var(--side,320px)]; grid-template-rows: auto minmax(0, 1fr); }
   header { @apply col-span-full flex flex-wrap items-center gap-4 px-5 py-3; border-bottom: 1px solid var(--line); }
   .brand { @apply text-xl; }
   .title { @apply font-medium; }
@@ -200,3 +200,11 @@ div.signal button { padding: 1rem 2rem; font-size: 1.25rem; }
 .panel select { background: var(--bg); }
 .panel label { @apply flex flex-col gap-1 text-xs; color: var(--muted); }
 .panel label textarea { @apply h-16; color: #fff; }
+aside { position: relative; }
+.resizer { position: absolute; top: 0; bottom: 0; left: -4px; z-index: 6; width: 9px; cursor: col-resize; touch-action: none; }
+.resizer:hover, .resizer:active { background: linear-gradient(90deg, transparent 3px, var(--bat) 3px 6px, transparent 6px); }
+@media (max-width: 767px) { .resizer { display: none; } }
+.panel div.block { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.25rem; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.panel .block > input { grid-column: span 2; width: 100%; }
+.panel .block > button { padding: 0; }
+.panel .block label input, .panel .block label select { width: 100%; height: 2.5rem; border-radius: 0.75rem; border: 1px solid var(--line); color: #fff; padding: 0 0.75rem; }

@@ -2,20 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
-import { today, type Auto, type Block } from "@/lib/auto";
+import { defaultAuto, today, type Auto, type Block } from "@/lib/auto";
 import type { Room } from "@/lib/room";
-
-const speak = (text: string) => {
-  if (!("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-};
 
 export function AutoCall({ room, uid, now, onReady }: { room: Room; uid: string; now: number; onReady: () => void }) {
   const audio = useRef<AudioContext | null>(null);
   const { call, notice, auto } = room;
   // Ring until this person presses the button, for ten minutes at most.
-  const ringing = !!call && !call.ready?.[uid] && now < Math.min(call.end, call.at + 600000);
+  const [dismissed, setDismissed] = useState(0);
+  const open = !!call && !call.ready?.[uid] && dismissed !== call.at && now < Math.min(call.end, call.at + 600000);
+  const ringing = open && !call.optional;
 
   // Browsers only allow sound after a tap somewhere on the page.
   useEffect(() => {
@@ -26,7 +22,6 @@ export function AutoCall({ room, uid, now, onReady }: { room: Room; uid: string;
 
   useEffect(() => {
     if (!ringing) return;
-    let beat = 0;
     const play = () => {
       const a = audio.current;
       if (!a || localStorage.getItem("muted") === "1") return;
@@ -40,28 +35,43 @@ export function AutoCall({ room, uid, now, onReady }: { room: Room; uid: string;
         tone.start(start);
         tone.stop(start + 0.25);
       });
-      if (beat++ % 10 === 0) speak(auto.messages.go);
     };
     play();
     const loop = setInterval(play, 1200);
-    return () => { clearInterval(loop); speechSynthesis?.cancel(); };
-  }, [ringing, auto.messages.go]);
+    return () => clearInterval(loop);
+  }, [ringing]);
 
-  // Spoken announcements, once per browser.
+  // A short chime for announcements, once per browser.
   useEffect(() => {
     if (!notice || Date.now() - notice.at > 90000 || localStorage.getItem("notice") === String(notice.at)) return;
     localStorage.setItem("notice", String(notice.at));
-    speak(`Batman says. ${notice.text}`);
-  }, [notice?.at, notice?.text]);
+    const a = audio.current;
+    if (!a || localStorage.getItem("muted") === "1") return;
+    [523, 784].forEach((frequency, i) => {
+      const tone = a.createOscillator(), volume = a.createGain(), start = a.currentTime + i * 0.2;
+      tone.frequency.value = frequency;
+      volume.gain.setValueAtTime(0.15, start);
+      volume.gain.exponentialRampToValueAtTime(0.001, start + 0.5);
+      tone.connect(volume).connect(a.destination);
+      tone.start(start);
+      tone.stop(start + 0.5);
+    });
+  }, [notice?.at]);
 
-  if (!ringing) return null;
+  if (!open) return null;
   return (
     <div className="signal">
-      <p>Batman: {auto.messages.go}</p>
+      <p>Batman: {call.optional ? auto.messages.optional : auto.messages.go}</p>
       <button className="primary" onClick={onReady}>We are ready</button>
+      {call.optional && <button onClick={() => setDismissed(call.at)}>Not today</button>}
     </div>
   );
 }
+
+const labels: Record<keyof Auto["messages"], string> = {
+  warn: "3 minutes before work", go: "Work starts", nag: "Not ready yet (1 to 4 minutes in)",
+  rest: "Break starts", stretch: "Work ends", optional: "Optional session starts",
+};
 
 export function AutoPanel({ auto, user, save }: { auto: Auto; user: User; save: (auto: Auto) => Promise<boolean> }) {
   const [draft, setDraft] = useState(auto);
@@ -85,17 +95,18 @@ export function AutoPanel({ auto, user, save }: { auto: Auto; user: User; save: 
       {auto.on && <button onClick={() => void apply({ ...draft, skip: skipped ? "" : day })}>{skipped ? "Resume today" : "Skip today"}</button>}
       <h2>Timetable <small>Indian time, minutes</small></h2>
       {draft.blocks.map((b, i) => (
-        <div key={i} style={{ display: "flex", gap: 4 }}>
-          <input type="time" value={b.start} onChange={(e) => block(i, { start: e.target.value })} />
-          <input type="number" min={1} max={240} value={b.minutes} style={{ width: 64 }} onChange={(e) => block(i, { minutes: Number(e.target.value) })} />
-          <select value={b.kind} onChange={(e) => block(i, { kind: e.target.value as Block["kind"] })}><option value="work">work</option><option value="break">break</option></select>
+        <div key={i} className="block">
+          <input type="time" aria-label="Start time" value={b.start} onChange={(e) => block(i, { start: e.target.value })} />
           <button aria-label="Remove block" onClick={() => setDraft({ ...draft, blocks: draft.blocks.filter((_, n) => n !== i) })}>×</button>
+          <label>minutes<input type="number" min={1} max={240} value={b.minutes} onChange={(e) => block(i, { minutes: Number(e.target.value) })} /></label>
+          <label>type<select value={b.kind} onChange={(e) => block(i, { kind: e.target.value as Block["kind"] })}><option value="work">work</option><option value="break">break</option><option value="optional">optional</option></select></label>
         </div>
       ))}
       <button onClick={() => setDraft({ ...draft, blocks: [...draft.blocks, { start: "18:00", minutes: 90, kind: "work" }] })}>Add block</button>
+      <button onClick={() => { setDraft({ ...draft, blocks: defaultAuto.blocks }); setStatus("Standard day loaded. Press Save."); }}>Load standard day</button>
       <h2>Messages</h2>
       {(Object.keys(draft.messages) as (keyof Auto["messages"])[]).map((key) => (
-        <label key={key}>{key}<textarea rows={2} maxLength={200} value={draft.messages[key]} onChange={(e) => setDraft({ ...draft, messages: { ...draft.messages, [key]: e.target.value } })} /></label>
+        <label key={key}>{labels[key]}<textarea rows={2} maxLength={200} value={draft.messages[key]} onChange={(e) => setDraft({ ...draft, messages: { ...draft.messages, [key]: e.target.value } })} /></label>
       ))}
       <button className="primary" onClick={() => void apply(draft)}>Save</button>
       <p>{status}</p>

@@ -34,7 +34,7 @@ function tone(name: keyof typeof TONES, delay = 0) {
   });
 }
 const Face = ({ p }: { p?: { name: string; pic: string } }) =>
-  p?.pic ? <img className="face" src={p.pic} alt="" /> : <span className="face">{p?.name?.[0]?.toUpperCase() ?? "?"}</span>;
+  p?.pic ? <img className="face" src={p.pic} alt="" referrerPolicy="no-referrer" /> : <span className="face">{p?.name?.[0]?.toUpperCase() ?? "?"}</span>;
 async function shrink(file: File) {
   const img = await createImageBitmap(file), side = Math.min(img.width, img.height), c = document.createElement("canvas");
   c.width = c.height = 96;
@@ -253,6 +253,10 @@ export default function Home() {
     return () => clearTimeout(wait);
   }, [user, ready, room.status, room.activeId, room.stopwatch, room.endTime]);
 
+  useEffect(() => {
+    const width = Number(localStorage.getItem("side"));
+    if (width) document.documentElement.style.setProperty("--side", `${width}px`);
+  }, []);
   const active = activeTimer(room);
   const running = room.status === "running";
   const left = room.stopwatch
@@ -276,7 +280,7 @@ export default function Home() {
       // Android only allows notifications through a service worker.
       if (!pushed.current && "Notification" in window && Notification.permission === "granted")
         navigator.serviceWorker?.ready
-          .then((reg) => reg.showNotification("The Bat-Signal is up", { body: `${label} finished`, icon: "/icon.png", tag: "timer" }))
+          .then((reg) => reg.showNotification("Batman", { body: `${label} finished`, icon: "/icon.png", tag: "timer" }))
           .catch(() => {});
     }
     document.title = signal ? "00:00 - Done!" : running ? `${clock(left)} - ${room.stopwatch ? "Patrol" : active.name}` : "Knightshift";
@@ -286,7 +290,7 @@ export default function Home() {
   useEffect(() => {
     const finished = running && !room.stopwatch && left === 0;
     const stale = !!room.notes && now - room.notesAt >= 86400000;
-    const overdue = !!room.call && !room.call.started && now >= room.call.at + 180000 && now < room.call.end;
+    const overdue = !!room.call && !room.call.started && !room.call.optional && now >= room.call.at + 180000 && now < room.call.end;
     if (!ready || settling.current || !(finished || stale || overdue)) return;
     settling.current = true;
     const { db } = getFirebaseServices();
@@ -389,7 +393,7 @@ export default function Home() {
         <Bat /><b className="brand">Knightshift</b><span className="title">Gotham Training Session</span>
         <div className="actions">
           {user && <>
-            <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client]} /><span className="user-name">{name}</span></button>
+            <button className="who" onClick={() => { setPhoto(profiles[client]?.pic ?? user.photoURL ?? ""); setNaming(true); }}><Face p={profiles[client] ?? { name, pic: user.photoURL ?? "" }} /><span className="user-name">{name}</span></button>
             <button className="sign-out" onClick={() => void handleSignOut()}>Sign out</button>
             <button onClick={() => setTab("config")} aria-label="Settings">⚙</button>
             <button
@@ -456,6 +460,14 @@ export default function Home() {
       </section>
 
       <aside>
+        <div className="resizer" role="separator" aria-label="Drag to resize panel" aria-orientation="vertical"
+          onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
+          onPointerMove={(e) => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+            const width = Math.round(Math.min(Math.max(window.innerWidth - e.clientX, 300), window.innerWidth * 0.6));
+            document.documentElement.style.setProperty("--side", `${width}px`);
+            try { localStorage.setItem("side", String(width)); } catch {}
+          }} />
         <nav>{(["chat", "notes", "config", "auto"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
         {tab === "chat" && (
           <div className="panel">

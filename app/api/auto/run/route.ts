@@ -14,16 +14,19 @@ export async function POST(request: Request) {
     // Ignore events from an old timetable, a skipped day, or ones that arrive very late.
     stale = !room.auto.on || room.auto.rev !== event.rev || room.auto.skip === today(event.at) || now - event.at > 600000;
     if (stale) return stored;
+    // An optional session nobody joined ends quietly.
+    if (event.optional && room.done?.at !== event.end && !room.call?.started) stale = true;
+    if (stale) return stored;
     const text = room.auto.messages;
     if (event.type === "warn") room.notice = { at: event.at, text: text.warn };
-    if (event.type === "go" && room.call?.at !== event.at) {
-      room.call = { at: event.at, end: event.end, started: false };
+    if ((event.type === "go" || event.type === "optional") && room.call?.at !== event.at) {
+      room.call = { at: event.at, end: event.end, started: false, optional: event.type === "optional" };
       // Stop everything: whatever is running gives way to the call.
       Object.assign(room, { status: "idle", endTime: null, startTime: null });
     }
     if (event.type === "rest" && room.done?.at !== event.end) {
       room.call = null;
-      room.notice = { at: event.at, text: text.rest };
+      room.notice = { at: event.at, text: event.after ? `${text.stretch} ${text.rest}` : text.rest };
       runAuto(room, "Break", "break", event.end, now);
     }
     settle(room, now);
@@ -35,7 +38,8 @@ export async function POST(request: Request) {
   });
   const room = normalizeRoom(result.snapshot.val());
   if (stale || !(await claim(`auto/${event.type}`, `${event.rev}-${event.at}`))) return new Response("Skipped");
-  const message = `Batman: ${room.auto.messages[event.type]}`;
+  const text = room.auto.messages;
+  const message = event.after ? `${text.stretch} ${text.rest}` : text[event.type];
   // Reminders go only to people who haven't pressed "We are ready".
   await sendPush(message, event.type === "nag" ? room.call?.ready : undefined);
   return new Response("sent");

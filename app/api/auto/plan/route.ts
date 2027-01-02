@@ -16,5 +16,5 @@ export async function POST(request: Request) {
     url: `${siteUrl()}/api/auto/run`, body: { ...e, rev: auto.rev }, notBefore: Math.ceil(e.at / 1000),
     deduplicationId: `${auto.rev}-${e.type}-${e.at}`, retries: 2,
   })));
-  return new Response(`${upcoming.length} events queued`);
+  return new Response(`Saved. ${upcoming.length} reminders queued for today.`);
 }
