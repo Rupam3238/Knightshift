@@ -35,7 +35,7 @@ body { margin: 0; background: var(--bg); color: #e4e4e7; font: 14px "Plus Jakart
   .time { @apply text-7xl font-bold tabular-nums; }
   progress { @apply h-1 w-full mt-4; accent-color: var(--bat); }
   .primary { @apply rounded-lg px-4 py-2 text-white; background: var(--bat); }
-  nav { @apply grid grid-cols-4; border-bottom: 1px solid var(--line); }
+  nav { @apply grid grid-cols-5; border-bottom: 1px solid var(--line); }
   nav button { @apply py-3 uppercase tracking-widest text-xs; color: var(--muted); }
   nav .selected { color: #fff; border-bottom: 2px solid var(--bat); }
   .panel { @apply flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4; }

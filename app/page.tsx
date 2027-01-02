@@ -4,6 +4,8 @@ import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type 
 import { onDisconnect, onValue, ref, runTransaction, set } from "firebase/database";
 import { getFirebaseServices } from "@/lib/firebase";
 import { AutoCall, AutoPanel } from "./auto";
+import { LogsPanel } from "./logs";
+import { captureErrors, log } from "@/lib/log";
 import { deviceKey, subscribe } from "@/lib/push-client";
 import { activeTimer, apply, expireNotes, initialRoom, longBreakTimer, LONG_BREAK_ID, nextBreak, normalizeRoom, settle, type Action, type Kind, type Room } from "@/lib/room";
 
@@ -126,7 +128,7 @@ function LongBreakSettings({
 
 export default function Home() {
   const [room, setRoom] = useState<Room>(initialRoom);
-  const [tab, setTab] = useState<"chat" | "notes" | "config" | "auto">("chat");
+  const [tab, setTab] = useState<"chat" | "notes" | "config" | "auto" | "logs">("chat");
   const [now, setNow] = useState(0);
   const [profiles, setProfiles] = useState<Record<string, { name: string; pic: string }>>({});
   const [client, setClient] = useState("");
@@ -154,6 +156,7 @@ export default function Home() {
   me.current = { who: name, client };
   const fail = useCallback((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);
+    log("database", message);
     setError(/permission.denied/i.test(message) ? "Access denied. This Google account is not on the room's list." : message);
   }, []);
 
@@ -223,7 +226,9 @@ export default function Home() {
     setMyVideo(localStorage.getItem("video") ?? "");
     setMuted(!!localStorage.getItem("muted"));
     setAlerts("Notification" in window && Notification.permission === "granted");
-    navigator.serviceWorker?.register("/sw.js").catch(() => {});
+    captureErrors();
+    log("app opened", "permission", "Notification" in window ? Notification.permission : "unsupported");
+    navigator.serviceWorker?.register("/sw.js").then(() => log("service worker registered"), (e) => log("service worker FAILED", e));
     const tick = setInterval(() => setNow(Date.now() + offset.current), 250);
     const unlock = () => ctx();
     window.addEventListener("pointerdown", unlock, { once: true });
@@ -233,11 +238,12 @@ export default function Home() {
   // Register this device for push once signed in and allowed.
   useEffect(() => {
     pushed.current = false;
-    if (!user || !ready || !alerts) return;
+    if (!user || !ready || !alerts) { if (user && ready) log("push: not registering, notifications are not allowed yet"); return; }
     void subscribe().then(async (subscription) => {
-      if (!subscription) return;
+      if (!subscription) return log("push: this browser cannot subscribe");
       await set(ref(getFirebaseServices().db, `push/${user.uid}/${deviceKey(subscription.endpoint)}`), subscription.toJSON());
       pushed.current = true;
+      log("push: device registered");
     }).catch((e) => console.error("Push setup failed", e));
   }, [user, ready, alerts]);
 
@@ -468,7 +474,7 @@ export default function Home() {
             document.documentElement.style.setProperty("--side", `${width}px`);
             try { localStorage.setItem("side", String(width)); } catch {}
           }} />
-        <nav>{(["chat", "notes", "config", "auto"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
+        <nav>{(["chat", "notes", "config", "auto", "logs"] as const).map((x) => <button key={x} className={tab === x ? "selected" : ""} onClick={() => setTab(x)}>{x}</button>)}</nav>
         {tab === "chat" && (
           <div className="panel">
             <div className="feed">{[...room.log].reverse().map((e) => e.chat ? <p key={e.id} className="msg"><Face p={profiles[e.by ?? ""]} /><span><b>{profiles[e.by ?? ""]?.name ?? e.who}</b> {e.text}</span></p> : <p key={e.id} className="event">{e.who && <b>@{e.who}</b>} {e.text}</p>)}</div>
@@ -494,6 +500,7 @@ export default function Home() {
           </div>
         )}
         
+        {tab === "logs" && user && <LogsPanel user={user} />}
         {tab === "auto" && user && <AutoPanel auto={room.auto} user={user} save={(auto) => sync({ op: "auto", auto })} />}
         {tab === "config" && (
           <div className="panel config">

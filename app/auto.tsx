@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
+import { log } from "@/lib/log";
 import { defaultAuto, today, type Auto, type Block } from "@/lib/auto";
 import type { Room } from "@/lib/room";
 
@@ -22,6 +23,7 @@ export function AutoCall({ room, uid, now, onReady }: { room: Room; uid: string;
 
   useEffect(() => {
     if (!ringing) return;
+    log("ready call ringing, audio:", audio.current?.state ?? "no tap on the page yet", "page:", document.visibilityState);
     const play = () => {
       const a = audio.current;
       if (!a || localStorage.getItem("muted") === "1") return;
@@ -75,10 +77,12 @@ const labels: Record<keyof Auto["messages"], string> = {
 
 export function AutoPanel({ auto, user, save }: { auto: Auto; user: User; save: (auto: Auto) => Promise<boolean> }) {
   const [draft, setDraft] = useState(auto);
+  const sorted = (blocks: Block[]) => [...blocks].sort((a, b) => a.start.localeCompare(b.start));
   const [status, setStatus] = useState("");
-  useEffect(() => setDraft(auto), [auto.rev]);
+  useEffect(() => setDraft({ ...auto, blocks: sorted(auto.blocks) }), [auto.rev]);
 
-  const apply = async (next: Auto) => {
+  const apply = async (change: Auto) => {
+    const next = { ...change, blocks: sorted(change.blocks) };
     setDraft(next);
     setStatus("Saving…");
     if (!(await save(next))) return setStatus("Could not save");
@@ -96,13 +100,13 @@ export function AutoPanel({ auto, user, save }: { auto: Auto; user: User; save: 
       <h2>Timetable <small>Indian time, minutes</small></h2>
       {draft.blocks.map((b, i) => (
         <div key={i} className="block">
-          <input type="time" aria-label="Start time" value={b.start} onChange={(e) => block(i, { start: e.target.value })} />
+          <input type="time" aria-label="Start time" value={b.start} onChange={(e) => block(i, { start: e.target.value })} onBlur={() => setDraft((d) => ({ ...d, blocks: sorted(d.blocks) }))} />
           <button aria-label="Remove block" onClick={() => setDraft({ ...draft, blocks: draft.blocks.filter((_, n) => n !== i) })}>×</button>
           <label>minutes<input type="number" min={1} max={240} value={b.minutes} onChange={(e) => block(i, { minutes: Number(e.target.value) })} /></label>
           <label>type<select value={b.kind} onChange={(e) => block(i, { kind: e.target.value as Block["kind"] })}><option value="work">work</option><option value="break">break</option><option value="optional">optional</option></select></label>
         </div>
       ))}
-      <button onClick={() => setDraft({ ...draft, blocks: [...draft.blocks, { start: "18:00", minutes: 90, kind: "work" }] })}>Add block</button>
+      <button onClick={() => setDraft({ ...draft, blocks: sorted([...draft.blocks, { start: "18:00", minutes: 90, kind: "work" }]) })}>Add block</button>
       <button onClick={() => { setDraft({ ...draft, blocks: defaultAuto.blocks }); setStatus("Standard day loaded. Press Save."); }}>Load standard day</button>
       <h2>Messages</h2>
       {(Object.keys(draft.messages) as (keyof Auto["messages"])[]).map((key) => (
